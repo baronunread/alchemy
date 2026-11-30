@@ -37,6 +37,7 @@ function providersSidebarEntry() {
       { label: "GCP", link: "/gcp" },
       { label: "Cloudflare", link: "/cloudflare" },
       { label: "Hetzner", link: "/hetzner" },
+      { label: "Sproutboat", link: "/sproutboat" },
       { label: "Fly", link: "/fly" },
       { label: "Railway", link: "/railway" },
       { label: "DigitalOcean", link: "/digitalocean" },
@@ -2121,6 +2122,14 @@ export default defineConfig({
               ],
             },
             { ...providerResourcesEntry("Domain"), label: "Reference" },
+          ],
+        },
+        {
+          label: "Sproutboat",
+          items: [
+            { label: "Overview", link: "/sproutboat" },
+            { label: "Setup", link: "/sproutboat/setup" },
+            providerResourcesEntry("Sproutboat"),
           ],
         },
         {

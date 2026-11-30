@@ -9127,6 +9127,28 @@ importers:
         specifier: 4.1.7
         version: 4.1.7
 
+  examples/sproutboat-worker:
+    dependencies:
+      '@alchemy.run/cloudflare':
+        specifier: workspace:*
+        version: link:../../packages/cloudflare
+      '@alchemy.run/sproutboat':
+        specifier: workspace:*
+        version: link:../../packages/sproutboat
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1(@opentelemetry/api@1.10.0))
+      alchemy:
+        specifier: workspace:*
+        version: link:../../packages/alchemy
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+    devDependencies:
+      '@alchemy.run/test':
+        specifier: workspace:*
+        version: link:../../packages/alchemy-test
+
   examples/stripe-billing:
     dependencies:
       '@alchemy.run/cloudflare':
@@ -11325,6 +11347,9 @@ importers:
       '@alchemy.run/rivet':
         specifier: workspace:*
         version: link:../rivet
+      '@alchemy.run/sproutboat':
+        specifier: workspace:*
+        version: link:../sproutboat
       '@alchemy.run/sql':
         specifier: workspace:*
         version: link:../sql
@@ -11421,6 +11446,9 @@ importers:
       '@distilled.cloud/s3':
         specifier: workspace:*
         version: link:../../submodules/distilled/packages/s3
+      '@distilled.cloud/sproutboat':
+        specifier: 1.0.0-rc.21
+        version: 1.0.0-rc.21(effect@4.1.7)
       '@distilled.cloud/stripe':
         specifier: workspace:*
         version: link:../../submodules/distilled/packages/stripe
@@ -12122,6 +12150,31 @@ importers:
       '@alchemy.run/railway':
         specifier: workspace:*
         version: link:../railway
+      '@types/bun':
+        specifier: 'catalog:'
+        version: 1.4.3
+      alchemy:
+        specifier: workspace:*
+        version: link:../alchemy
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+      typescript:
+        specifier: 'catalog:'
+        version: 7.1.0-beta
+
+  packages/sproutboat:
+    dependencies:
+      '@alchemy.run/cloudflare':
+        specifier: workspace:*
+        version: link:../cloudflare
+      '@distilled.cloud/core':
+        specifier: 1.0.0-rc.21
+        version: 1.0.0-rc.21(effect@4.1.7)
+      '@distilled.cloud/sproutboat':
+        specifier: 1.0.0-rc.21
+        version: 1.0.0-rc.21(effect@4.1.7)
+    devDependencies:
       '@types/bun':
         specifier: 'catalog:'
         version: 1.4.3
@@ -16201,6 +16254,11 @@ packages:
     peerDependencies:
       effect: 4.1.7
 
+  '@distilled.cloud/core@1.0.0-rc.21':
+    resolution: {integrity: sha512-sBgERjO2HmIamaifw6HPiueE0kC7p4o8MLKgkDorG8uJDSC3nNuvmuj81RPMkyfFrDFKn5pFLNIcA125ONEW+w==}
+    peerDependencies:
+      effect: 4.1.7
+
   '@distilled.cloud/core@1.0.0-rc.6':
     resolution: {integrity: sha512-nNKbsNmlRNMgXaXZdPGBqMrKLFpql2CGW7mWcGR5M3csA4WpdRJnwG5mkDcI+uw1VqxRrzOM1Ijiab0AzQCrLg==}
     peerDependencies:
@@ -16223,6 +16281,11 @@ packages:
 
   '@distilled.cloud/planetscale@1.0.0-rc.6':
     resolution: {integrity: sha512-6lIFwZAXiQCJ9u5QMIyY72qTdYbWmGAt7+HbONFEvmihwvecFuRo1i1QYkx5j9EN8c54KeO7CcEBq7HXpvwIhQ==}
+    peerDependencies:
+      effect: 4.1.7
+
+  '@distilled.cloud/sproutboat@1.0.0-rc.21':
+    resolution: {integrity: sha512-VMdwG647A8Ymm6y0F3Vms05nVxaDsxNC9YzzrudoMiBobNJAmjNhOA7B+fbeV+IqhjjP6eSycbh4e9L9WEHZfA==}
     peerDependencies:
       effect: 4.1.7
 
@@ -34532,6 +34595,10 @@ snapshots:
       '@distilled.cloud/core': 1.0.0-rc.6(effect@4.1.7)
       effect: 4.1.7
 
+  '@distilled.cloud/core@1.0.0-rc.21(effect@4.1.7)':
+    dependencies:
+      effect: 4.1.7
+
   '@distilled.cloud/core@1.0.0-rc.6(effect@4.1.7)':
     dependencies:
       effect: 4.1.7
@@ -34554,6 +34621,11 @@ snapshots:
   '@distilled.cloud/planetscale@1.0.0-rc.6(effect@4.1.7)':
     dependencies:
       '@distilled.cloud/core': 1.0.0-rc.6(effect@4.1.7)
+      effect: 4.1.7
+
+  '@distilled.cloud/sproutboat@1.0.0-rc.21(effect@4.1.7)':
+    dependencies:
+      '@distilled.cloud/core': 1.0.0-rc.21(effect@4.1.7)
       effect: 4.1.7
 
   '@dotenvx/dotenvx@2.38.2':
@@ -43664,7 +43736,7 @@ snapshots:
 
   '@tanstack/devtools-event-bus@0.4.3':
     dependencies:
-      ws: 8.22.2
+      ws: 8.23.1
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate

@@ -184,6 +184,9 @@
       "path": "./packages/hetzner/tsconfig.json"
     },
     {
+      "path": "./packages/sproutboat/tsconfig.json"
+    },
+    {
       "path": "./packages/digitalocean/tsconfig.json"
     },
     {
@@ -558,6 +561,9 @@
     },
     {
       "path": "./examples/hetzner-server/tsconfig.json"
+    },
+    {
+      "path": "./examples/sproutboat-worker/tsconfig.json"
     },
     {
       "path": "./examples/fly-app/tsconfig.json"
