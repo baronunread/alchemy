@@ -38,6 +38,7 @@ function providersSidebarEntry() {
       { label: "Azure", link: "/azure" },
       { label: "Cloudflare", link: "/cloudflare" },
       { label: "Hetzner", link: "/hetzner" },
+      { label: "Sproutboat", link: "/sproutboat" },
       { label: "Fly", link: "/fly" },
       { label: "Railway", link: "/railway" },
       { label: "DigitalOcean", link: "/digitalocean" },
@@ -2281,6 +2282,14 @@ export default defineConfig({
               ],
             },
             providerResourcesEntry("Azure"),
+          ],
+        },
+        {
+          label: "Sproutboat",
+          items: [
+            { label: "Overview", link: "/sproutboat" },
+            { label: "Setup", link: "/sproutboat/setup" },
+            providerResourcesEntry("Sproutboat"),
           ],
         },
         {

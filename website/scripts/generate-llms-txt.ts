@@ -1029,6 +1029,11 @@ const SECTIONS: Section[] = [
     },
   },
   {
+    heading: "Sproutboat",
+    intro: "Deploy Cloudflare.Worker to Sproutboat Cloud with a team API key.",
+    pages: { slugs: ["sproutboat/index", "sproutboat/setup"] },
+  },
+  {
     heading: "Axiom",
     intro:
       "Observability as Stack resources — datasets, monitors, notifiers. The exporter-Layer pattern is documented in Concepts → Observability.",

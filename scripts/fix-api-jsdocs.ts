@@ -37,6 +37,7 @@ const packages = [
   "hetzner",
   "digitalocean",
   "railway",
+  "sproutboat",
   "fly",
   "github",
   "stripe",

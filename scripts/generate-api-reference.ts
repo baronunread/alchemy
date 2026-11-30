@@ -134,6 +134,11 @@ const sourceRoots: SourceRoot[] = [
     sourceDisplayPrefix: "packages/hetzner/src",
   },
   {
+    srcRoot: "packages/sproutboat/src",
+    providerPrefix: "Sproutboat",
+    sourceDisplayPrefix: "packages/sproutboat/src",
+  },
+  {
     srcRoot: "packages/digitalocean/src",
     providerPrefix: "DigitalOcean",
     sourceDisplayPrefix: "packages/digitalocean/src",

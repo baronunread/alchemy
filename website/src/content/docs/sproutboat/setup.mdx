@@ -1,0 +1,37 @@
+---
+title: Setup
+description: Connect alchemy to Sproutboat Cloud — team API key and profiles.
+---
+
+import PackageManagers from "../../../components/PackageManagers.astro";
+
+Create a team API key in the Sproutboat dashboard under **Settings, API keys**. The **Deploy** preset has the grants a deploy needs: `app:write` and `secret:write`. Install `@alchemy.run/sproutboat`:
+
+<PackageManagers add="@alchemy.run/sproutboat" />
+
+Register the provider in your stack:
+
+```typescript
+// alchemy.run.ts
+import * as Sproutboat from "@alchemy.run/sproutboat";
+
+providers: Sproutboat.providers(),
+```
+
+`Sproutboat.providers()` includes `Cloudflare.providers()`, so the rest of a Worker stack type-checks as before. No Cloudflare credentials are needed for a Worker, its Durable Objects, vars and secrets.
+
+Run `alchemy profile edit --add Sproutboat` and paste the key. It is saved under `~/.alchemy/credentials/<profile>/`.
+
+In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_BASE_URL` is optional and points at another Sproutboat Cloud.
+
+See [Profiles](/environments/profiles) for how credentials are stored and switched.
+
+## App names
+
+An app is named by the Worker's `name` prop, which is also the first label of its URL: `https://<name>.<team>.sproutboat.app`. Without `name`, Alchemy generates one from the stack, stage and logical id. A name is 3 to 51 lowercase letters, digits and dashes.
+
+An app has no ownership marker. The provider reports an app that exists in the team but not in this stack's state as unowned, so it is not taken over unless you deploy with `--adopt`.
+
+## Next steps
+
+- [Sproutboat overview](/sproutboat) — what is supported.
