@@ -1,0 +1,61 @@
+---
+title: Sproutboat
+description: Deploy Alchemy Workers to Sproutboat Cloud with the same code and bindings you use for Cloudflare.
+---
+
+[Sproutboat Cloud](https://sproutboat.com) runs Workers on its own runtime and gives each one a URL under `sproutboat.app`. `@alchemy.run/sproutboat` deploys a `Cloudflare.Worker` there.
+
+**New to Sproutboat?** Connect your team in [Setup](/sproutboat/setup).
+
+## A quick example
+
+The Worker is the one you would deploy to Cloudflare:
+
+```typescript
+// src/Api.ts
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Effect from "effect/Effect";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+
+export default class Api extends Cloudflare.Worker<Api>()(
+  "Api",
+  { main: import.meta.url, name: "my-api", env: { GREETING: "hello" } },
+  Effect.gen(function* () {
+    return { fetch: Effect.succeed(HttpServerResponse.text("hello")) };
+  }),
+) {}
+```
+
+Only the providers line changes:
+
+```typescript
+// alchemy.run.ts
+import * as Sproutboat from "@alchemy.run/sproutboat";
+import * as Alchemy from "alchemy";
+import * as Effect from "effect/Effect";
+import Api from "./src/Api.ts";
+
+export default Alchemy.Stack(
+  "MyApp",
+  { providers: Sproutboat.providers(), state: Alchemy.localState() },
+  Effect.gen(function* () {
+    const api = yield* Api;
+    return { url: api.url.as<string>() };
+  }),
+);
+```
+
+`alchemy deploy` builds the Worker with the same bundler it uses for Cloudflare and uploads the result. The app is live at `https://my-api.<team>.sproutboat.app` once a host has applied it. Deploy again with no changes and nothing is uploaded; change a var, a secret or the code and the app updates in place.
+
+## What is supported
+
+- Vars (`env` strings and JSON), secrets (`Redacted` values in `env`) and Durable Object classes.
+- Cron triggers, service bindings to another Worker in the same team, and KV, D1, R2 and Queue bindings are passed to Sproutboat Cloud in the metadata of the upload. They are not covered by the live tests yet, and a stack cannot declare the KV, D1, R2 and Queue resources without Cloudflare credentials. Each app gets its own storage per binding name.
+
+Static assets, custom domains and Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows) are refused with a message that names the prop. Custom domains are managed with the Sproutboat CLI.
+
+## Where to start
+
+**Want to build?** Connect your team in [Setup](/sproutboat/setup), then deploy the [sproutboat-worker example](https://github.com/alchemy-run/alchemy/tree/main/examples/sproutboat-worker).
+
+**Looking for something specific?** The generated [API reference](/providers) lists the layer and what it provides.
