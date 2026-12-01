@@ -139,7 +139,16 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       if (typeof className === "string" && !durableObjectClasses.includes(className)) {
         durableObjectClasses.push(className);
       }
-      // Alchemy-only transfer/rename/storage hints: never sent.
+      // A rename or a transfer keeps a class's data on Cloudflare. Here it would
+      // become a new, empty class, so it is refused instead of dropped.
+      for (const key of ["transferred_from", "renamed_from"]) {
+        if (wire[key] !== undefined) {
+          unsupported.push(
+            `${binding.name}: \`${key}\` on a Durable Object class is not supported; Sproutboat Cloud has no class rename or transfer`,
+          );
+        }
+      }
+      // Alchemy-only storage hints: never sent.
       for (const key of ["transferred_from", "renamed_from", "storage", "host_namespace"]) {
         delete wire[key];
       }

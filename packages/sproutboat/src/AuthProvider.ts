@@ -70,7 +70,12 @@ const trimSlash = (url: string) => url.replace(/\/+$/, "");
  * Auth is a team API key (`sbk_…`, Settings → API keys in the Sproutboat
  * dashboard), read from `SPROUTBOAT_API_KEY` in CI or stored in an Alchemy
  * profile with `alchemy profile edit --add Sproutboat`. The key needs the
- * `app:write` and `secret:write` grants (the Deploy preset). An optional
- * `SPROUTBOAT_BASE_URL` points at another Sproutboat Cloud.
+ * grants of the Deploy preset: `app: read, write, delete_own` and
+ * `secret: list, write`. `delete_own` deletes only the apps the same key
+ * created, so `alchemy destroy` of an app another key created (a rotated key,
+ * an adopted app) fails with `Forbidden` unless the key holds `app:delete`
+ * (the Admin preset). An optional `SPROUTBOAT_BASE_URL` points at another
+ * Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` the domain it serves apps under
+ * (default `sproutboat.app`).
  */
 export const SproutboatAuth = sproutboatAuth.layer;

@@ -27,6 +27,23 @@ export class DeployTimeout extends Data.TaggedError("SproutboatDeployTimeout")<{
   readonly message: string;
 }> {}
 
+/** The team used its builds for the day (429 `quota-builds`). Retrying before `retryAfterSeconds` has passed fails the same way. */
+export class BuildQuotaExceeded extends Data.TaggedError("SproutboatBuildQuotaExceeded")<{
+  readonly project: string;
+  readonly limit: number | undefined;
+  readonly used: number | undefined;
+  readonly retryAfterSeconds: number | undefined;
+  readonly message: string;
+}> {}
+
+/** The team has as many apps as its plan allows (403 `quota-apps`). */
+export class AppQuotaExceeded extends Data.TaggedError("SproutboatAppQuotaExceeded")<{
+  readonly project: string;
+  readonly limit: number | undefined;
+  readonly used: number | undefined;
+  readonly message: string;
+}> {}
+
 export interface Module {
   readonly name: string;
   readonly type: "esm" | "cjs" | "text" | "sourcemap";
@@ -56,30 +73,77 @@ export interface DeployResult {
   readonly appId: string | undefined;
   readonly generation: number;
   readonly cached: boolean;
+  /** The app as the host reported it once it applied the generation, with its routes. */
+  readonly app: Sproutboat.App;
 }
 
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const sha256 = (bytes: Uint8Array) =>
+  Effect.sync(() => createHash("sha256").update(bytes).digest("hex"));
 
 const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
+
+/** The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal, or `undefined` for any other body. */
+const quotaOf = (body: unknown) => {
+  if (typeof body !== "object" || body === null) return undefined;
+  const fields = body as Record<string, unknown>;
+  const reason = fields.reason;
+  if (typeof reason !== "string" || !reason.startsWith("quota-")) return undefined;
+  const num = (value: unknown) => (typeof value === "number" ? value : undefined);
+  return {
+    reason,
+    limit: num(fields.limit),
+    used: num(fields.used),
+    retryAfterSeconds: num(fields.retry_after_s),
+    message: typeof fields.error === "string" ? fields.error : undefined,
+  };
+};
+
+const sinceMs = (timestamp: string | null | undefined) => {
+  const parsed = timestamp === undefined || timestamp === null ? Number.NaN : Date.parse(timestamp);
+  return Number.isNaN(parsed) ? undefined : parsed;
+};
 
 /**
  * Wait until a host applied `generation` of the app (or a later one). A write
  * to an app, a build or a secret change, returns the generation it wrote, and
  * the change is not live before a host applied it.
+ *
+ * The apply row carries no generation for a failure, and the Cloud retries a
+ * `failed` apply on its own, so `failed` ends the wait only when it is newer
+ * than `since` (when this write finished) and no retry is scheduled. Anything
+ * else keeps polling until the timeout, which then reports the last error.
+ * `fenced` always ends the wait.
  */
 export const waitUntilApplied = Effect.fn(function* (input: {
   readonly project: string;
   readonly generation: number;
+  /** When the write that made `generation` finished (the build's `finished_at`). */
+  readonly since?: string | null | undefined;
   readonly timeout?: Duration.Input | undefined;
 }) {
   const getApp = yield* Sproutboat.getApp;
+  const since = sinceMs(input.since);
+  let lastError: string | undefined;
   const app = yield* getApp({ project: input.project }).pipe(
+    Effect.tap((a) =>
+      Effect.sync(() => {
+        if (a.apply?.state === "failed" && a.apply.error) lastError = a.apply.error;
+      }),
+    ),
     Effect.repeat({
       schedule: Schedule.spaced("2 seconds"),
-      until: (a) =>
-        a.apply?.state === "failed" ||
-        a.apply?.state === "fenced" ||
-        (a.apply?.state === "applied" && (a.apply.applied_generation ?? 0) >= input.generation),
+      until: (a) => {
+        const apply = a.apply;
+        if (apply?.state === "fenced") return true;
+        if (apply?.state === "applied" && (apply.applied_generation ?? -1) >= input.generation) {
+          return true;
+        }
+        if (apply?.state === "failed" && since !== undefined && !apply.next_attempt_at) {
+          const at = sinceMs(apply.updated_at);
+          return at !== undefined && at >= since;
+        }
+        return false;
+      },
     }),
     Effect.timeoutOrElse({
       duration: input.timeout ?? "3 minutes",
@@ -87,19 +151,75 @@ export const waitUntilApplied = Effect.fn(function* (input: {
         Effect.fail(
           new DeployTimeout({
             project: input.project,
-            message: `no host applied generation ${input.generation} of ${input.project} in time`,
+            message: `no host applied generation ${input.generation} of ${input.project} in time${
+              lastError === undefined ? "" : `; the last apply error was: ${lastError}`
+            }`,
           }),
         ),
     }),
   );
-  if (app.apply?.state !== "applied") {
+  const apply = app.apply;
+  if (apply?.state !== "applied" || (apply.applied_generation ?? -1) < input.generation) {
     return yield* new ApplyFailed({
       project: input.project,
-      state: app.apply?.state,
-      message: `apply ${app.apply?.state}: ${app.apply?.error ?? "unknown"}`,
+      state: apply?.state,
+      message: `apply ${apply?.state}: ${apply?.error ?? "unknown"}`,
     });
   }
   return app;
+});
+
+/**
+ * Start a build. The request is not retried on a transport error or a 5xx,
+ * because the Cloud has no idempotency key for `POST /v1/apps/{project}/builds`
+ * and a second request that follows a first that landed queues a second build
+ * (it supersedes the first and costs one more of the day's builds). A quota
+ * refusal fails at once with its numbers; any other 429 (a rate limit, a full
+ * queue) is retried a few times.
+ */
+const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) {
+  const createBuild = yield* Sproutboat.createBuild;
+  return yield* createBuild(request).pipe(
+    Effect.retry({
+      while: (e) => e._tag === "TooManyRequests" && quotaOf(e.body) === undefined,
+      schedule: Schedule.spaced("5 seconds"),
+      times: 6,
+    }),
+    Effect.catchTags({
+      TooManyRequests: (e) => {
+        const quota = quotaOf(e.body);
+        return quota === undefined
+          ? Effect.fail(e)
+          : Effect.fail(
+              new BuildQuotaExceeded({
+                project: request.project,
+                limit: quota.limit,
+                used: quota.used,
+                retryAfterSeconds: quota.retryAfterSeconds,
+                message: `${quota.message ?? e.message}${
+                  quota.retryAfterSeconds === undefined
+                    ? ""
+                    : ` (the next build slot opens in ${quota.retryAfterSeconds} s)`
+                }`,
+              }),
+            );
+      },
+      Forbidden: (e) => {
+        const quota = quotaOf(e.body);
+        return quota?.reason === "quota-apps"
+          ? Effect.fail(
+              new AppQuotaExceeded({
+                project: request.project,
+                limit: quota.limit,
+                used: quota.used,
+                message: quota.message ?? e.message,
+              }),
+            )
+          : Effect.fail(e);
+      },
+    }),
+    Sproutboat.Retry.none,
+  );
 });
 
 /**
@@ -115,10 +235,11 @@ export const waitUntilApplied = Effect.fn(function* (input: {
 export const deployBundle = Effect.fn(function* (input: DeployInput) {
   const findMissingSources = yield* Sproutboat.findMissingSources;
   const putSource = yield* Sproutboat.putSource;
-  const createBuild = yield* Sproutboat.createBuild;
   const getBuild = yield* Sproutboat.getBuild;
 
-  const modules = input.modules.map((module) => ({ ...module, sha256: sha256(module.bytes) }));
+  const modules = yield* Effect.forEach(input.modules, (module) =>
+    sha256(module.bytes).pipe(Effect.map((digest) => ({ ...module, sha256: digest }))),
+  );
 
   // Uploads are content-addressed: only the modules the team has not sent yet.
   const { missing } = yield* findMissingSources({
@@ -130,7 +251,7 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
     }
   }
 
-  const started = yield* createBuild({
+  const started = yield* startBuild({
     project: input.project,
     kind: "bundle",
     bundle: {
@@ -166,12 +287,28 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
       message: build.error?.message ?? `build ${build.state}`,
     });
   }
-  const generation = build.record_generation ?? 0;
+  // A ready build always wrote a generation. Without one there is nothing to
+  // wait for, and guessing 0 would let any applied row end the wait.
+  const generation = build.record_generation;
+  if (generation === null || generation === undefined) {
+    return yield* new BuildFailed({
+      project: input.project,
+      buildId: build.id,
+      code: "no-generation",
+      message: `build ${build.id} is ready but reports no generation of ${input.project}`,
+    });
+  }
 
   const app = yield* waitUntilApplied({
     project: input.project,
     generation,
+    since: build.finished_at,
     timeout: input.applyTimeout,
   });
-  return { appId: app.app_id, generation, cached: started.cached === true } satisfies DeployResult;
+  return {
+    appId: app.app_id,
+    generation,
+    cached: started.cached === true,
+    app,
+  } satisfies DeployResult;
 });

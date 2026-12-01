@@ -11,8 +11,10 @@ import * as Provider from "alchemy/Provider";
 import type { ResourceBinding } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
 import { sha256Object } from "alchemy/Util/sha256";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 import {
   deployBundle,
   waitUntilApplied,
@@ -31,6 +33,9 @@ import {
 
 type WorkerProps = Worker["Props"];
 type WorkerBindings = readonly ResourceBinding<Worker["Binding"]>[];
+
+/** The domain apps are served under on Sproutboat Cloud. */
+const DEFAULT_APP_DOMAIN = "sproutboat.app";
 
 /** What Sproutboat Cloud reports as the sender of a bundle (`build.client`). */
 const CLIENT = { name: "alchemy" } as const;
@@ -52,6 +57,21 @@ const unsupportedProps = (props: WorkerProps): string[] => {
   refuse(props.version, "`version` (gradual deployments)");
   refuse(props.preview, "`preview` (Preview Workers)");
   refuse(props.tailConsumers?.length, "`tailConsumers`");
+  refuse(props.streamingTailConsumers?.length, "`streamingTailConsumers`");
+  refuse(props.limits, "`limits` (resource limits are fixed per plan on Sproutboat Cloud)");
+  refuse(props.placement, "`placement` (Sproutboat Cloud places an app itself)");
+  refuse(props.observability, "`observability`");
+  refuse(props.logpush !== undefined, "`logpush`");
+  refuse(props.cache, "`cache`");
+  refuse(props.entrypoints && Object.keys(props.entrypoints).length > 0, "`entrypoints`");
+  refuse(
+    props.workersDev !== undefined,
+    "`workersDev` (there is no workers.dev; an app has its own URL)",
+  );
+  refuse(props.access, "`access`");
+  refuse(props.codeUpdateStrategy, "`codeUpdateStrategy`");
+  refuse(props.source, "`source`");
+  refuse(props.tags?.length, "`tags` (apps have no tags)");
   return unsupported;
 };
 
@@ -141,7 +161,7 @@ const resolveName = (id: string, name: string | undefined) =>
  * `kind: "bundle"` build together with the metadata of a Cloudflare script
  * upload; there is no CLI step.
  */
-export const WorkerProvider = () =>
+export const LiveWorkerProvider = () =>
   Provider.effect(
     Worker,
     Effect.gen(function* () {
@@ -151,6 +171,20 @@ export const WorkerProvider = () =>
       const getApp = yield* Sproutboat.getApp;
       const deleteApp = yield* Sproutboat.deleteApp;
       const patchSecrets = yield* Sproutboat.patchSecrets;
+      // The domain the Cloud serves apps under. The Cloud does not report it, so
+      // another Sproutboat Cloud sets `SPROUTBOAT_APP_DOMAIN`; an app that exists
+      // already tells its own host through its routes.
+      const appDomain = yield* Config.String("SPROUTBOAT_APP_DOMAIN").pipe(
+        Config.withDefault(DEFAULT_APP_DOMAIN),
+        Effect.orDie,
+      );
+      const hostOf = (
+        app: { routes?: readonly { kind?: string; host?: string }[] | undefined } | undefined,
+        project: string,
+        slug: string,
+      ) =>
+        app?.routes?.find((route) => route.kind === "platform" && route.host)?.host ??
+        `${project}.${slug}.${appDomain}`;
 
       const sourceContext = (id: string, fqn: string, workerName: string, props: WorkerProps) =>
         makeSourceContext({
@@ -184,12 +218,13 @@ export const WorkerProvider = () =>
         project: string;
         appId: string | undefined;
         team: { id: string; slug: string };
+        host: string;
         hash: NonNullable<Worker["Attributes"]["hash"]>;
         durableObjectClasses: string[];
         crons: string[];
         secretNames: string[];
       }): Worker["Attributes"] => {
-        const url = `https://${params.project}.${params.team.slug}.sproutboat.app`;
+        const url = `https://${params.host}`;
         return {
           workerId: params.appId ?? params.project,
           workerName: params.project,
@@ -220,10 +255,12 @@ export const WorkerProvider = () =>
         lookup: Effect.fn(function* ({ name }) {
           const app = yield* observe(name);
           if (app === undefined) return undefined;
+          const owner = yield* team();
           return attributes({
             project: name,
             appId: app.app_id,
-            team: yield* team(),
+            team: owner,
+            host: hostOf(app, name, owner.slug),
             hash: emptyHash,
             durableObjectClasses: [],
             crons: app.spec?.crons ?? [],
@@ -244,6 +281,7 @@ export const WorkerProvider = () =>
               project,
               appId: app.app_id,
               team: owner,
+              host: hostOf(app, project, owner.slug),
               hash: emptyHash,
               durableObjectClasses: [],
               crons: app.spec?.crons ?? [],
@@ -259,6 +297,11 @@ export const WorkerProvider = () =>
           const nextName = news.name ?? project;
           if (nextName !== project) return { action: "replace" } as const;
           if (output === undefined) return undefined;
+          // Settings Sproutboat has no equivalent for must reach `reconcile`, which
+          // refuses them; a noop here would let them slip in on a deployed Worker.
+          if (unsupportedProps(news).length > 0) return { action: "update" } as const;
+          // A key of another team would create the app there and orphan this one.
+          if (output.accountId !== (yield* team()).id) return { action: "replace" } as const;
           if (!Array.isArray(newBindings) || !isResolved(newBindings)) return undefined;
 
           const source = yield* resolveSource(news);
@@ -288,7 +331,9 @@ export const WorkerProvider = () =>
           // Observe: who owns the key, and what the app is called.
           const project = output?.workerName ?? (yield* resolveName(id, news.name));
           const owner = yield* team();
-          const selfUrl = `https://${project}.${owner.slug}.sproutboat.app`;
+          const existing = yield* observe(project);
+          const host = hostOf(existing, project, owner.slug);
+          const selfUrl = `https://${host}`;
 
           const refused = unsupportedProps(news);
           const metadata = metadataOf({ props: news, bindings, project, selfUrl });
@@ -315,6 +360,7 @@ export const WorkerProvider = () =>
           }
 
           const modules: Module[] = [];
+          const encoder = yield* Effect.sync(() => new TextEncoder());
           for (const file of built.bundle.files) {
             const type = moduleType(file);
             if (type === undefined) {
@@ -327,10 +373,7 @@ export const WorkerProvider = () =>
             modules.push({
               name: file.path,
               type,
-              bytes:
-                typeof file.content === "string"
-                  ? new TextEncoder().encode(file.content)
-                  : file.content,
+              bytes: typeof file.content === "string" ? encoder.encode(file.content) : file.content,
             });
           }
 
@@ -380,7 +423,7 @@ export const WorkerProvider = () =>
           });
           const deployed = yield* deployBundle({
             project,
-            host: `${project}.${owner.slug}.sproutboat.app`,
+            host,
             modules,
             metadata: wireMetadata,
             client: CLIENT,
@@ -394,8 +437,9 @@ export const WorkerProvider = () =>
               ),
             ),
           );
+          const liveHost = hostOf(deployed.app, project, owner.slug);
           yield* session.note(
-            `${project} is live at ${selfUrl} (generation ${deployed.generation})`,
+            `${project} is live at https://${liveHost} (generation ${deployed.generation})`,
             {
               kind: "status",
             },
@@ -404,6 +448,7 @@ export const WorkerProvider = () =>
             project,
             appId: deployed.appId,
             team: owner,
+            host: liveHost,
             hash: {
               assets: undefined,
               bundle: built.bundle.hash,
@@ -420,6 +465,15 @@ export const WorkerProvider = () =>
         delete: Effect.fn(function* ({ output }) {
           yield* deleteApp({ project: output.workerName }).pipe(
             Effect.catchTag("NotFound", () => Effect.void),
+          );
+          // Wait until the app is gone: a replacement or a redeploy of the same
+          // name right after would otherwise meet the old app.
+          yield* observe(output.workerName).pipe(
+            Effect.repeat({
+              schedule: Schedule.spaced("1 second"),
+              until: (app) => app === undefined,
+              times: 30,
+            }),
           );
         }),
       };
