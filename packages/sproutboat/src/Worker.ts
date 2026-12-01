@@ -70,7 +70,6 @@ const unsupportedProps = (props: WorkerProps): string[] => {
   );
   refuse(props.access, "`access`");
   refuse(props.codeUpdateStrategy, "`codeUpdateStrategy`");
-  refuse(props.source, "`source`");
   refuse(props.tags?.length, "`tags` (apps have no tags)");
   return unsupported;
 };
@@ -300,8 +299,6 @@ export const LiveWorkerProvider = () =>
           // Settings Sproutboat has no equivalent for must reach `reconcile`, which
           // refuses them; a noop here would let them slip in on a deployed Worker.
           if (unsupportedProps(news).length > 0) return { action: "update" } as const;
-          // A key of another team would create the app there and orphan this one.
-          if (output.accountId !== (yield* team()).id) return { action: "replace" } as const;
           if (!Array.isArray(newBindings) || !isResolved(newBindings)) return undefined;
 
           const source = yield* resolveSource(news);

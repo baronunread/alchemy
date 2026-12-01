@@ -109,9 +109,11 @@ const sinceMs = (timestamp: string | null | undefined) => {
  * the change is not live before a host applied it.
  *
  * The apply row carries no generation for a failure, and the Cloud retries a
- * `failed` apply on its own, so `failed` ends the wait only when it is newer
- * than `since` (when this write finished) and no retry is scheduled. Anything
- * else keeps polling until the timeout, which then reports the last error.
+ * `failed` apply on its own (it always schedules the next attempt, after a
+ * backoff of 30 s, 60 s, ...), so `failed` ends the wait only when it is newer
+ * than `since` (when this write finished) and either no retry is scheduled or
+ * the second attempt failed as well. Anything else keeps polling until the
+ * timeout, which then reports the last error.
  * `fenced` always ends the wait.
  */
 export const waitUntilApplied = Effect.fn(function* (input: {
@@ -138,7 +140,11 @@ export const waitUntilApplied = Effect.fn(function* (input: {
         if (apply?.state === "applied" && (apply.applied_generation ?? -1) >= input.generation) {
           return true;
         }
-        if (apply?.state === "failed" && since !== undefined && !apply.next_attempt_at) {
+        if (
+          apply?.state === "failed" &&
+          since !== undefined &&
+          (!apply.next_attempt_at || (apply.attempts ?? 0) >= 2)
+        ) {
           const at = sinceMs(apply.updated_at);
           return at !== undefined && at >= since;
         }
@@ -218,6 +224,8 @@ const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) 
           : Effect.fail(e);
       },
     }),
+    // The call reads its retry policy from the fiber that runs it, so the
+    // default deploy policy (which waits and resends a POST) is replaced here.
     Sproutboat.Retry.none,
   );
 });
