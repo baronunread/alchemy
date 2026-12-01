@@ -12,7 +12,6 @@
   "scripts": {
     "deploy": "alchemy deploy",
     "destroy": "alchemy destroy",
-    "logs": "alchemy logs",
     "test": "bun test"
   },
   "dependencies": {

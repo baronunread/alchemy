@@ -77,6 +77,19 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
     });
   });
 
+  it("refuses a Durable Object rename or transfer instead of dropping the hint", () => {
+    const result = toWireBindings(
+      input({
+        bindings: [
+          { type: "durable_object_namespace", name: "A", className: "New", renamedFrom: "Old" },
+          { type: "durable_object_namespace", name: "B", className: "B", transferredFrom: "x" },
+        ] as never,
+      }),
+    );
+    expect(result.unsupported).toHaveLength(2);
+    expect(result.unsupported[0]).toContain("renamed_from");
+  });
+
   it("lowers the Worker's own URL and refuses what Sproutboat cannot take", () => {
     const result = toWireBindings(
       input({
