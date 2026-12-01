@@ -16,9 +16,10 @@ export default class Api extends Cloudflare.Worker<Api>()(
   },
   Effect.gen(function* () {
     const counters = yield* Counter;
-    const greeting = yield* Config.String("GREETING");
     return {
       fetch: Effect.gen(function* () {
+        // Read per request: the vars exist only inside the deployed Worker.
+        const greeting = yield* Config.String("GREETING");
         const request = yield* HttpServerRequest;
         const { pathname } = new URL(request.url, "https://worker");
         if (pathname === "/") return HttpServerResponse.text(greeting);
