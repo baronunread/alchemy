@@ -356,6 +356,24 @@ export const WorkerProvider = () =>
             ...(metadata.crons.length > 0 ? { triggers: { crons: metadata.crons } } : {}),
           };
 
+          // A secret that left `env` leaves the app too. Only the names this
+          // stack set before are touched, never a secret set some other way.
+          // This runs BEFORE the build: the Cloud snapshots an app's secrets
+          // when a build is activated, so a delete through the secrets API alone
+          // leaves the running module with the old value (verified live on
+          // 2026-12-01: the API listed no secret and the app still answered with
+          // it until the next build). The build that follows picks up the
+          // smaller set.
+          const secretNames = secretNamesOf(metadata.bindings);
+          const removed = (output?.secretNames ?? []).filter((name) => !secretNames.includes(name));
+          if (removed.length > 0) {
+            const patched = yield* patchSecrets({ project, delete: removed }).pipe(
+              Effect.map((patch) => patch.record_generation),
+              Effect.catchTag("NotFound", () => Effect.succeed(undefined)),
+            );
+            if (patched !== undefined) yield* waitUntilApplied({ project, generation: patched });
+          }
+
           // Ensure + sync: one build creates the app or updates it in place.
           yield* session.note(`Deploying ${project} (${modules.length} modules)`, {
             kind: "status",
@@ -367,15 +385,6 @@ export const WorkerProvider = () =>
             metadata: wireMetadata,
             client: CLIENT,
           });
-
-          // A secret that left `env` leaves the app too. Only the names this
-          // stack set before are touched, never a secret set some other way.
-          const secretNames = secretNamesOf(metadata.bindings);
-          const removed = (output?.secretNames ?? []).filter((name) => !secretNames.includes(name));
-          if (removed.length > 0) {
-            const patched = yield* patchSecrets({ project, delete: removed });
-            yield* waitUntilApplied({ project, generation: patched.record_generation });
-          }
 
           const metadataHash = yield* sha256Object(
             JSON.parse(
