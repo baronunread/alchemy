@@ -5,7 +5,7 @@ description: Connect alchemy to Sproutboat Cloud — team API key and profiles.
 
 import PackageManagers from "../../../components/PackageManagers.astro";
 
-Create a team API key in the Sproutboat dashboard under **Settings, API keys**. The **Deploy** preset has the grants a deploy needs: `app:write` and `secret:write`. Install `@alchemy.run/sproutboat`:
+Create a team API key in the Sproutboat dashboard under **Settings, API keys**. The **Deploy** preset has the grants a deploy needs: `app: read, write, delete_own` and `secret: list, write`. Install `@alchemy.run/sproutboat`:
 
 <PackageManagers add="@alchemy.run/sproutboat" />
 
@@ -22,9 +22,18 @@ providers: Sproutboat.providers(),
 
 Run `alchemy profile edit --add Sproutboat` and paste the key. It is saved under `~/.alchemy/credentials/<profile>/`.
 
-In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_BASE_URL` is optional and points at another Sproutboat Cloud.
+In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_BASE_URL` is optional and points at another Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` (default `sproutboat.app`) names the domain that Cloud serves apps under, for an app that does not exist yet.
 
 See [Profiles](/environments/profiles) for how credentials are stored and switched.
+
+## Keys and destroying apps
+
+`delete_own` lets a key delete only the apps that same key created. `alchemy destroy` of an app that another key created (a key you rotated, an app you took over with `--adopt`, a teammate's key) fails with `Forbidden`. Two ways out:
+
+- Destroy with a key that holds `app:delete` (the **Admin** preset), which deletes any app of the team.
+- Destroy with the key that created the app. A redeploy with a new key does not change who created it, so keep the old key until the stack is destroyed.
+
+After you rotate the CI key, the new key can deploy to and update the existing apps (`app:write`) but cannot destroy them. Give the new key `app:delete`, or destroy with an Admin key.
 
 ## App names
 

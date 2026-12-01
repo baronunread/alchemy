@@ -3,24 +3,12 @@ import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
 import * as Api from "@distilled.cloud/sproutboat";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
 import CounterApi from "./fixtures/counter.ts";
 import { fetchUntil } from "./Http.ts";
 
 const { test } = Test.make({ providers: Sproutboat.providers() });
 
 const tags = ["provider:sproutboat", "provider:sproutboat:worker", "live"];
-
-const waitUntilGone = (project: string) =>
-  Api.getApp({ project }).pipe(
-    Effect.as("found" as const),
-    Effect.catchTag("NotFound", () => Effect.succeed("gone" as const)),
-    Effect.repeat({
-      schedule: Schedule.spaced("1 second"),
-      until: (status) => status === "gone",
-      times: 30,
-    }),
-  );
 
 /**
  * An Effect-native Worker with a Durable Object deploys unchanged: Alchemy's
@@ -47,7 +35,8 @@ test.provider(
       expect(app.spec?.bindings?.map((b) => b.kind)).toContain("do");
 
       yield* stack.destroy();
-      expect(yield* waitUntilGone(worker.workerName)).toEqual("gone");
+      const gone = yield* Api.getApp({ project: worker.workerName }).pipe(Effect.flip);
+      expect(gone._tag).toEqual("NotFound");
     }),
-  { timeout: 600_000, tags },
+  { timeout: 120_000, tags },
 );

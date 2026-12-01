@@ -7,7 +7,6 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
-import * as Schedule from "effect/Schedule";
 import * as path from "pathe";
 import { fetchUntil } from "./Http.ts";
 
@@ -16,34 +15,24 @@ const { test } = Test.make({ providers: Sproutboat.providers() });
 const main = path.resolve(import.meta.dirname, "fixtures/echo.ts");
 const tags = ["provider:sproutboat", "provider:sproutboat:worker", "live"];
 
-const waitUntilGone = (project: string) =>
-  Api.getApp({ project }).pipe(
-    Effect.as("found" as const),
-    Effect.catchTag("NotFound", () => Effect.succeed("gone" as const)),
-    Effect.repeat({
-      schedule: Schedule.spaced("1 second"),
-      until: (status) => status === "gone",
-      times: 30,
-    }),
-  );
-
 const generationOf = (project: string) =>
   Api.getApp({ project }).pipe(Effect.map((app) => app.record_generation));
 
+// A build takes 20 to 40 s, so each live case holds at most three of them.
 test.provider(
-  "create, update, redeploy and delete a Worker with vars and a secret",
+  "create, redeploy and update a Worker with vars and a secret",
   (stack) =>
     Effect.gen(function* () {
       yield* stack.destroy();
 
-      const deploy = (props: { greeting: string; token?: string }) =>
+      const deploy = (props: { greeting: string; token: string }) =>
         stack.deploy(
           Cloudflare.Worker("Echo", {
             main,
             env: {
               GREETING: props.greeting,
               CONFIG: { nested: { value: "ok" }, count: 7 },
-              ...(props.token === undefined ? {} : { TOKEN: Redacted.make(props.token) }),
+              TOKEN: Redacted.make(props.token),
             },
           }),
         );
@@ -74,8 +63,33 @@ test.provider(
       const updated = yield* fetchUntil(created.url!, (text) => text.includes("hello again"));
       expect(JSON.parse(updated)).toMatchObject({ greeting: "hello again", tokenLength: 14 });
 
+      yield* stack.destroy();
+    }),
+  { timeout: 120_000, tags },
+);
+
+test.provider(
+  "a secret that leaves env is removed, an unsupported setting is refused, and delete waits",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const worker = (props: { token?: string; observability?: boolean }) =>
+        Cloudflare.Worker("EchoSecret", {
+          main,
+          env: {
+            GREETING: "hello",
+            CONFIG: { nested: { value: "ok" }, count: 7 },
+            ...(props.token === undefined ? {} : { TOKEN: Redacted.make(props.token) }),
+          },
+          ...(props.observability ? { observability: { enabled: true } } : {}),
+        });
+
+      const created = yield* stack.deploy(worker({ token: "s3cret-value" }));
+      yield* fetchUntil(created.url!, (text) => text.includes('"tokenLength":12'));
+
       // A secret that leaves `env` leaves the app.
-      yield* deploy({ greeting: "hello again" });
+      yield* stack.deploy(worker({}));
       const remaining = yield* Api.listSecrets({ project: created.workerName });
       expect(remaining.secrets).not.toContain("TOKEN");
       const withoutToken = yield* fetchUntil(created.url!, (text) =>
@@ -83,10 +97,20 @@ test.provider(
       );
       expect(JSON.parse(withoutToken).tokenLength).toBeNull();
 
+      // A setting Sproutboat Cloud has no equivalent for is refused on a
+      // deployed Worker; it is not planned as "no changes" and dropped.
+      const refused = yield* stack.deploy(worker({ observability: true })).pipe(Effect.exit);
+      expect(refused._tag).toEqual("Failure");
+      const message = Cause.pretty((refused as Exit.Failure<unknown, unknown>).cause);
+      expect(message).toContain("SproutboatUnsupportedWorkerConfig");
+      expect(message).toContain("observability");
+
+      // Delete returns once the app is gone.
       yield* stack.destroy();
-      expect(yield* waitUntilGone(created.workerName)).toEqual("gone");
+      const gone = yield* Api.getApp({ project: created.workerName }).pipe(Effect.flip);
+      expect(gone._tag).toEqual("NotFound");
     }),
-  { timeout: 600_000, tags },
+  { timeout: 120_000, tags },
 );
 
 test.provider(

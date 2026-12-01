@@ -52,7 +52,9 @@ export default Alchemy.Stack(
 - Vars (`env` strings and JSON), secrets (`Redacted` values in `env`) and Durable Object classes.
 - Cron triggers, service bindings to another Worker in the same team, and KV, D1, R2 and Queue bindings are passed to Sproutboat Cloud in the metadata of the upload. They are not covered by the live tests yet, and a stack cannot declare the KV, D1, R2 and Queue resources without Cloudflare credentials. Each app gets its own storage per binding name.
 
-Static assets, custom domains and Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows) are refused with a message that names the prop. Custom domains are managed with the Sproutboat CLI.
+Static assets, routes, custom domains and Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows) are refused with a message that names the prop, and so are Worker settings Sproutboat Cloud has no equivalent for (`limits`, `placement`, `observability`, `logpush`, `cache`, `entrypoints`, `workersDev`, `access`, `tags` and others). The refusal also applies to a Worker that is already deployed: adding one of them plans an update, which fails with the message, instead of planning "no changes". Custom domains are managed with the Sproutboat CLI.
+
+`alchemy dev` does not deploy to Sproutboat Cloud: the Worker runs on your machine with Cloudflare's local provider, as it does for `Cloudflare.providers()`.
 
 ## Where to start
 
