@@ -54,7 +54,7 @@ export default Alchemy.Stack(
 
 Static assets, routes, custom domains and Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows) are refused with a message that names the prop, and so are Worker settings Sproutboat Cloud has no equivalent for (`limits`, `placement`, `observability`, `logpush`, `cache`, `entrypoints`, `workersDev`, `access`, `tags` and others). The refusal also applies to a Worker that is already deployed: adding one of them plans an update, which fails with the message, instead of planning "no changes". Custom domains are managed with the Sproutboat CLI.
 
-`alchemy dev` does not deploy to Sproutboat Cloud: the Worker runs on your machine with Cloudflare's local provider, as it does for `Cloudflare.providers()`.
+`alchemy dev` does not deploy to Sproutboat Cloud: the Worker runs on your machine, on Sproutboat's own engine, not on workerd. See [Local development](/sproutboat/setup#local-development).
 
 ## Where to start
 

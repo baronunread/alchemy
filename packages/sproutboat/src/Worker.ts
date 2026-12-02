@@ -1,7 +1,6 @@
 import { getCompatibility } from "@alchemy.run/cloudflare/Workers/Compatibility";
 import { makeSourceContext, resolveSource } from "@alchemy.run/cloudflare/Workers/Source";
 import { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
-import { getCronBindings } from "@alchemy.run/cloudflare/Workers/WorkerAsyncBindings";
 import * as Sproutboat from "@distilled.cloud/sproutboat";
 import { Unowned } from "alchemy/AdoptPolicy";
 import { dotAlchemyDirectory } from "alchemy/AlchemyContext";
@@ -21,13 +20,12 @@ import {
   type BundleMetadata,
   type Module,
 } from "./internal/Deploy.ts";
+import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import {
   APP_NAME_MAX_LENGTH,
-  compatibilityDate,
   isValidAppName,
   moduleType,
   toAppName,
-  toWireBindings,
   UnsupportedWorkerConfig,
 } from "./Metadata.ts";
 
@@ -45,7 +43,7 @@ const CLIENT = { name: "alchemy" } as const;
  * refused instead of being dropped silently, so a deploy never differs from
  * what the stack says.
  */
-const unsupportedProps = (props: WorkerProps): string[] => {
+export const unsupportedProps = (props: WorkerProps): string[] => {
   const unsupported: string[] = [];
   const refuse = (condition: unknown, message: string) => {
     if (condition) unsupported.push(message);
@@ -72,54 +70,6 @@ const unsupportedProps = (props: WorkerProps): string[] => {
   refuse(props.codeUpdateStrategy, "`codeUpdateStrategy`");
   refuse(props.tags?.length, "`tags` (apps have no tags)");
   return unsupported;
-};
-
-/** Merge the env the bindings contribute (`binding.data.env`) into `props.env`. */
-const withBoundEnv = (props: WorkerProps, bindings: WorkerBindings): WorkerProps => {
-  const bound: Record<string, unknown> = {};
-  for (const binding of bindings) {
-    if ((binding as { action?: string }).action === "delete") continue;
-    if (binding.data?.env) Object.assign(bound, binding.data.env);
-  }
-  return Object.keys(bound).length === 0 ? props : { ...props, env: { ...props.env, ...bound } };
-};
-
-const cronsOf = (props: WorkerProps, bindings: WorkerBindings): string[] =>
-  Array.from(new Set([...getCronBindings(bindings), ...(props.crons ?? [])])).sort();
-
-const secretNamesOf = (bindings: { type: string; name: string }[]) =>
-  bindings
-    .filter((b) => b.type === "secret_text")
-    .map((b) => b.name)
-    .sort();
-
-/**
- * Everything that is uploaded with the code and decides what the app does,
- * as plain data. Its hash is what `diff` compares, so a change to a variable,
- * a binding or the compatibility date plans an update even when the bundle is
- * the same.
- */
-const metadataOf = (params: {
-  readonly props: WorkerProps;
-  readonly bindings: WorkerBindings;
-  readonly project: string;
-  readonly selfUrl: string | undefined;
-}) => {
-  const props = withBoundEnv(params.props, params.bindings);
-  const compatibility = getCompatibility(params.props);
-  const wire = toWireBindings({
-    bindings: params.bindings.flatMap((b) => b.data?.bindings ?? []),
-    env: props.env,
-    project: params.project,
-    selfUrl: params.selfUrl,
-  });
-  return {
-    compatibility: { date: compatibilityDate(compatibility.date), flags: compatibility.flags },
-    bindings: wire.bindings,
-    unsupported: wire.unsupported,
-    durableObjectClasses: wire.durableObjectClasses,
-    crons: cronsOf(params.props, params.bindings),
-  };
 };
 
 const emptyHash = {
@@ -374,27 +324,12 @@ export const LiveWorkerProvider = () =>
             });
           }
 
-          const wireMetadata: BundleMetadata = {
-            main_module: built.bundle.files[0].path,
-            compatibility_date: metadata.compatibility.date,
-            compatibility_flags: metadata.compatibility.flags,
-            bindings: [
-              ...metadata.bindings,
-              { type: "plain_text", name: "ALCHEMY_PHASE", text: "runtime" },
-              { type: "plain_text", name: "ALCHEMY_WORKER_NAME", text: project },
-              { type: "plain_text", name: "ALCHEMY_STACK_NAME", text: stack.name },
-              { type: "plain_text", name: "ALCHEMY_STAGE", text: stack.stage },
-            ],
-            ...(metadata.durableObjectClasses.length > 0
-              ? {
-                  migrations: {
-                    new_tag: "alchemy:v1",
-                    new_sqlite_classes: metadata.durableObjectClasses,
-                  },
-                }
-              : {}),
-            ...(metadata.crons.length > 0 ? { triggers: { crons: metadata.crons } } : {}),
-          };
+          const wireMetadata: BundleMetadata = bundleMetadataOf({
+            metadata,
+            mainModule: built.bundle.files[0].path,
+            project,
+            stack,
+          });
 
           // A secret that left `env` leaves the app too. Only the names this
           // stack set before are touched, never a secret set some other way.

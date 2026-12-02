@@ -55,6 +55,7 @@
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "workspace:*",
+    "@alchemy.run/sql": "workspace:*",
     "@distilled.cloud/core": "1.0.0-rc.21",
     "@distilled.cloud/sproutboat": "1.0.0-rc.21"
   },

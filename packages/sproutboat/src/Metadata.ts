@@ -83,6 +83,12 @@ export interface WireBindingInput {
   readonly project: string;
   /** `https://<project>.<team>.sproutboat.app`, for `Worker.URL` bindings. */
   readonly selfUrl: string | undefined;
+  /**
+   * Lower for the local dev engine instead of the Cloud. Storage is then served from the id a binding pins (`dev:<uuid>`, minted by
+   * the local providers), so those ids are kept, and what the engine does not run (service bindings, `Alchemy.remote()` resources)
+   * is refused with a message rather than sent somewhere else.
+   */
+  readonly local?: boolean;
 }
 
 export interface WireBindingResult {
@@ -121,7 +127,13 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
     }
     if (!SUPPORTED_BINDING_TYPES.has(type)) {
       unsupported.push(
-        `${binding.name}: binding type \`${type}\` is not offered by Sproutboat Cloud`,
+        `${binding.name}: binding type \`${type}\` is not offered by Sproutboat ${input.local ? "local dev" : "Cloud"}`,
+      );
+      continue;
+    }
+    if (input.local && type === "service") {
+      unsupported.push(
+        `${binding.name}: service bindings are not wired in Sproutboat local dev yet (the engine runs one Worker per binding set)`,
       );
       continue;
     }
@@ -154,11 +166,26 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       }
       delete wire.script_name;
     }
+    if (input.local) {
+      const remote = localBindingProblem(type, wire);
+      if (remote !== undefined) {
+        unsupported.push(`${binding.name}: ${remote}`);
+        continue;
+      }
+      // The engine names a D1 database by `id`, as the Cloudflare upload does; Alchemy carries it as `database_id`.
+      if (type === "d1" && wire.database_id !== undefined) {
+        wire.id = wire.database_id;
+        delete wire.database_id;
+      }
+      // A Durable Object's storage is the engine's, keyed by class: Alchemy's namespace id means nothing to it.
+      if (type === "durable_object_namespace") delete wire.namespace_id;
+    } else {
+      for (const key of CLOUDFLARE_ACCOUNT_IDS[type] ?? []) delete wire[key];
+    }
     if (type === "queue") {
       delete wire.queue_id;
       delete wire.shim;
     }
-    for (const key of CLOUDFLARE_ACCOUNT_IDS[type] ?? []) delete wire[key];
     bindings.push(wire);
   }
 
@@ -178,6 +205,27 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
   }
 
   return { bindings, unsupported, durableObjectClasses };
+};
+
+const LOCAL_ID = /^dev:/;
+
+/**
+ * Why a binding cannot run in local dev, or `undefined` when it can. The local providers mint `dev:` ids; a real id means the
+ * resource was piped through `Alchemy.remote()`, which the engine cannot reach.
+ */
+const localBindingProblem = (type: string, wire: WireBinding): string | undefined => {
+  const pinned =
+    type === "kv_namespace"
+      ? wire.namespace_id
+      : type === "d1"
+        ? wire.database_id
+        : type === "queue"
+          ? wire.queue_id
+          : undefined;
+  if (typeof pinned === "string" && !LOCAL_ID.test(pinned)) {
+    return `a real \`${type}\` (\`Alchemy.remote()\`) cannot be reached from Sproutboat local dev; the engine serves local storage only`;
+  }
+  return undefined;
 };
 
 export interface BundleFileInput {
