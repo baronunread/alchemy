@@ -7,11 +7,14 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as path from "pathe";
 
-// A module that does not exist, set before the sidecar starts (it inherits this process's environment): the engine cannot
-// load, and local dev must say so and never fall back to workerd or to Sproutboat Cloud.
-process.env.SPROUTBOAT_DEV_ENGINE = path.resolve(import.meta.dirname, "fixtures/no-such-engine.ts");
-
-const { test } = Test.make({ providers: Sproutboat.providers(), dev: true });
+// The sidecar does not inherit SPROUTBOAT_DEV_ENGINE (other files of the run set it), so the default specifier `@sproutboat/dev`
+// is tried. It is not a dependency of this workspace until it is published: the engine cannot load, and local dev must say so
+// and never fall back to workerd or to Sproutboat Cloud. Once it is installed here, point the variable at a missing module.
+const { test } = Test.make({
+  providers: Sproutboat.providers(),
+  dev: true,
+  sidecar: { omitEnv: ["SPROUTBOAT_DEV_ENGINE"] },
+});
 
 test.provider(
   "a missing dev engine is a typed error that says how to install it, with no fallback",
