@@ -163,7 +163,8 @@ export const LocalWorkerProvider = () =>
           try: () =>
             library.resolveDevVars({
               projectDir,
-              declared: Object.keys(fromEnv),
+              // Nothing is declared: a `Redacted` env value has its own value, so a missing `.dev.vars` is not a missing secret.
+              declared: [],
               inherited,
             }),
           catch: toUnavailable,
