@@ -50,14 +50,13 @@ An app has no ownership marker. The provider reports an app that exists in the t
 `alchemy dev` runs each Worker on [`@sproutboat/dev`](https://github.com/sproutboat/cli/tree/main/packages/dev), the engine Sproutboat Cloud runs: the same emitter, Porffor compiler and runtime. It is a library the provider loads in the dev sidecar, so no CLI is started. What serves locally serves on the Cloud, and a Worker the Cloud would refuse is refused with the same reason.
 
 ```sh
-bun add -d @sproutboat/dev
 bun alchemy dev
 ```
 
-It needs Bun (start `alchemy` with Bun, because the sidecar uses the runtime alchemy was started with) and a C compiler (on macOS `xcode-select --install`). Under Node, or without the package, `alchemy dev` fails with a message that says what to install; it never falls back to workerd or to Sproutboat Cloud.
+`@sproutboat/dev` is not on npm yet. Until it is, point `SPROUTBOAT_DEV_ENGINE` at a checkout of it (`packages/dev/src/index.ts` in [sproutboat/cli](https://github.com/sproutboat/cli)); once published it is `bun add -d @sproutboat/dev`. Local dev needs Bun (start `alchemy` with Bun, because the sidecar uses the runtime alchemy was started with) and a C compiler (on macOS `xcode-select --install`). Under Node, or without the package, `alchemy dev` fails with a message that says what to install; it never falls back to workerd or to Sproutboat Cloud.
 
-- Works: vars, secrets, KV, D1 (with `migrations`), Queues with a consumer in the same Worker, Durable Objects (SQL storage and alarms), cron triggers.
+- Works and tested: vars, secrets, KV, D1 (with `migrations`), Queues with a consumer in the same Worker, and Durable Objects with storage. Cron triggers, Durable Object alarms and R2 go through the engine but have not been run through this provider yet.
 - Hot reload: a save rebuilds and swaps behind the same URL, and a build that fails keeps the last good one serving. A rebuild takes about 5 seconds, because the engine compiles your Worker to native code.
-- Secrets: `.dev.vars` in the directory you run `alchemy dev` from overrides the `Redacted` values of `env` (the file wins, as in Wrangler) and is reloaded when it changes.
+- Secrets: `.dev.vars` in the directory you run `alchemy dev` from overrides the `Redacted` values of `env` (the file wins, as in Wrangler) and is reloaded when it changes. Every Worker of the stack reads the same file.
 - Not supported: service bindings between Workers, static assets, and `Alchemy.remote()` resources. They are refused with a message.
 - State lives in `.alchemy/local/sproutboat` and is kept between runs.

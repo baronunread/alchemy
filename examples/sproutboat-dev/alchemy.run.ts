@@ -3,6 +3,7 @@ import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import type { Counter as CounterClass } from "./src/worker.ts";
 
 const Cache = Cloudflare.KV.Namespace("Cache");
@@ -23,7 +24,9 @@ export const Worker = Cloudflare.Worker("Api", {
   env: {
     // A plain value is a var; a `Redacted` value is a secret. `.dev.vars` overrides it in dev (the file wins, as in Wrangler).
     GREETING: "hello from Alchemy on Sproutboat",
-    SECRET: Config.Redacted("DEMO_SECRET").pipe(Config.withDefault("from-the-stack")),
+    SECRET: Config.Redacted("DEMO_SECRET").pipe(
+      Config.withDefault(Redacted.make("from-the-stack")),
+    ),
     Cache,
     DB,
     Jobs,

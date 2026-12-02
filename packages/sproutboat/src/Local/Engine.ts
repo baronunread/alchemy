@@ -137,6 +137,16 @@ export const loadDevLibrary: Effect.Effect<DevLibrary, SproutboatLocalDevUnavail
             "Install it: `bun add -d @sproutboat/dev`.",
         }),
     });
+    // `ENGINE_API` 1 shipped before these two existed: an engine without them fails later with a TypeError, so say what is wrong now.
+    if (
+      typeof library.resourceFile !== "function" ||
+      typeof library.resolveDevVars !== "function"
+    ) {
+      return yield* new SproutboatLocalDevUnavailable({
+        reason: "engine-version",
+        message: `Sproutboat local dev found \`${specifier}\`, which is too old: it has no \`resourceFile\` or \`resolveDevVars\`. Install a newer \`@sproutboat/dev\`.`,
+      });
+    }
     if (library.ENGINE_API !== ENGINE_API) {
       return yield* new SproutboatLocalDevUnavailable({
         reason: "engine-version",
