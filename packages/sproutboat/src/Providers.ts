@@ -1,6 +1,7 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import { localRuntimeServices } from "@alchemy.run/cloudflare/LocalRuntime";
-import { LocalWorkerProvider } from "@alchemy.run/cloudflare/Workers/LocalWorkerProvider";
+import { Database, ProviderLive as D1ProviderLive } from "@alchemy.run/cloudflare/D1/Database";
+import { Consumer, ConsumerProviderLive } from "@alchemy.run/cloudflare/Queues/Consumer";
+import { Queue, ProviderLive as QueueProviderLive } from "@alchemy.run/cloudflare/Queues/Queue";
 import { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
 import { Retry as SproutboatRetry } from "@distilled.cloud/sproutboat/Retry";
 import { CredentialsStoreLive } from "alchemy/Auth/Credentials";
@@ -12,19 +13,48 @@ import type { HttpClient } from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import { SproutboatAuth } from "./AuthProvider.ts";
 import * as Credentials from "./Credentials.ts";
+import { DatabaseProviderLocal } from "./Local/D1.ts";
+import { sproutboatDevServices } from "./Local/Engine.ts";
+import { ConsumerProviderLocal, QueueProviderLocal } from "./Local/Queues.ts";
+import { sproutboatLocalState } from "./Local/State.ts";
+import { LocalWorkerProvider } from "./Local/Worker.ts";
 import { LiveWorkerProvider } from "./Worker.ts";
 
+// `alchemy dev` runs on Sproutboat's own engine (`@sproutboat/dev`), never on workerd and never on the Cloud. The local variants
+// share one engine and one registry per stack build: module-memoized layer references, as Cloudflare's local runtime is.
+const localServices = () => Layer.mergeAll(sproutboatDevServices(), sproutboatLocalState());
+
 /**
- * The provider for `Cloudflare.Worker`, registered the way Cloudflare registers
- * its own: a live variant (this package, deploys to Sproutboat Cloud) and a
- * local one (Cloudflare's workerd provider, used by `alchemy dev`). A dev run
- * never builds on, or spends the quota of, Sproutboat Cloud.
+ * The provider for `Cloudflare.Worker`, registered the way Cloudflare registers its own: a live variant (this package, deploys
+ * to Sproutboat Cloud) and a local one (`alchemy dev`, which runs the Worker in Sproutboat's engine, in the dev sidecar). A dev
+ * run never builds on, or spends the quota of, Sproutboat Cloud.
  */
 const WorkerProvider = () =>
   ProviderLayer.dual(Worker, {
     live: () => LiveWorkerProvider(),
-    local: () => LocalWorkerProvider().pipe(Layer.provide(localRuntimeServices())),
+    local: () => LocalWorkerProvider().pipe(Layer.provide(localServices())),
   });
+
+/**
+ * Cloudflare's own live providers for D1, Queues and Consumers, with local variants that need no workerd: a database is a file
+ * of the engine and a queue is an entry the Worker provider wires into the engine. KV and R2 keep Cloudflare's local
+ * providers, which only mint `dev:` ids.
+ */
+const StorageProviders = () =>
+  Layer.mergeAll(
+    ProviderLayer.dual(Database, {
+      live: () => D1ProviderLive(),
+      local: () => DatabaseProviderLocal().pipe(Layer.provide(localServices())),
+    }),
+    ProviderLayer.dual(Queue, {
+      live: () => QueueProviderLive(),
+      local: () => QueueProviderLocal().pipe(Layer.provide(localServices())),
+    }),
+    ProviderLayer.dual(Consumer, {
+      live: () => ConsumerProviderLive(),
+      local: () => ConsumerProviderLocal().pipe(Layer.provide(localServices())),
+    }),
+  );
 
 type CloudflareProviders = ReturnType<typeof Cloudflare.providers>;
 
@@ -72,9 +102,8 @@ export const providers = (): Layer.Layer<
   never,
   Layer.Services<CloudflareProviders>
 > =>
-  WorkerProvider().pipe(
-    // The Worker provider's local variant (`alchemy dev`) is Cloudflare's, so it
-    // is built over the services of `Cloudflare.providers()`.
+  Layer.mergeAll(WorkerProvider(), StorageProviders()).pipe(
+    // The local variants run on Sproutboat's engine; the rest of `Cloudflare.providers()` (KV, R2, the bindings) is Cloudflare's.
     Layer.provideMerge(Cloudflare.providers()),
     Layer.provideMerge(Layer.succeed(SproutboatRetry, DeployRetry.policy)),
     Layer.provideMerge(Credentials.fromAuthProvider()),

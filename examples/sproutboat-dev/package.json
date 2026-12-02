@@ -1,0 +1,23 @@
+{
+  "name": "sproutboat-dev",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alchemy-run/alchemy.git",
+    "directory": "examples/sproutboat-dev"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "alchemy dev",
+    "smoke": "bash test/smoke.sh"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare": "workspace:*",
+    "@alchemy.run/sproutboat": "workspace:*",
+    "@cloudflare/workers-types": "catalog:",
+    "alchemy": "workspace:*",
+    "effect": "catalog:"
+  }
+}

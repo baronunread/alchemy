@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `alchemy dev`. A name here overrides the Worker env value of the same name (the file wins, as in Wrangler).
+SECRET=a-secret-from-dev-vars

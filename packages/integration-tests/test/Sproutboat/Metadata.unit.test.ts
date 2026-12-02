@@ -135,3 +135,36 @@ describe("names and dates", { tags: ["unit", "provider:sproutboat"] }, () => {
     expect(isValidAppName("ab")).toBe(false);
   });
 });
+
+describe("toWireBindings for local dev", { tags: ["unit", "provider:sproutboat"] }, () => {
+  const local = (bindings: unknown[]) =>
+    toWireBindings(input({ bindings: bindings as never, local: true }));
+
+  it("keeps the dev ids the local providers mint, and names a D1 database by `id` as the engine does", () => {
+    const result = local([
+      { type: "kv_namespace", name: "KV", namespaceId: "dev:kv-1" },
+      { type: "d1", name: "DB", databaseId: "dev:db-1" },
+      { type: "queue", name: "JOBS", queueName: "jobs", queueId: "dev:q-1" },
+      { type: "durable_object_namespace", name: "ROOMS", className: "Room", namespaceId: "x-Room" },
+    ]);
+    expect(result.unsupported).toEqual([]);
+    expect(result.bindings).toEqual([
+      { type: "kv_namespace", name: "KV", namespace_id: "dev:kv-1" },
+      { type: "d1", name: "DB", id: "dev:db-1" },
+      { type: "queue", name: "JOBS", queue_name: "jobs" },
+      { type: "durable_object_namespace", name: "ROOMS", class_name: "Room" },
+    ]);
+  });
+
+  it("refuses what the engine does not run, with a message, instead of sending it somewhere else", () => {
+    const result = local([
+      { type: "kv_namespace", name: "REAL_KV", namespaceId: "0123456789abcdef0123456789abcdef" },
+      { type: "queue", name: "REAL_Q", queueName: "q", queueId: "0123" },
+      { type: "service", name: "AUTH", service: "auth-app" },
+    ]);
+    expect(result.bindings).toEqual([]);
+    expect(result.unsupported).toHaveLength(3);
+    expect(result.unsupported[0]).toContain("Alchemy.remote()");
+    expect(result.unsupported[2]).toContain("service bindings");
+  });
+});
