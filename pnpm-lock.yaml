@@ -9127,6 +9127,24 @@ importers:
         specifier: 4.1.7
         version: 4.1.7
 
+  examples/sproutboat-dev:
+    dependencies:
+      '@alchemy.run/cloudflare':
+        specifier: workspace:*
+        version: link:../../packages/cloudflare
+      '@alchemy.run/sproutboat':
+        specifier: workspace:*
+        version: link:../../packages/sproutboat
+      '@cloudflare/workers-types':
+        specifier: 5.20261117.1
+        version: 5.20261117.1
+      alchemy:
+        specifier: workspace:*
+        version: link:../../packages/alchemy
+      effect:
+        specifier: 4.1.7
+        version: 4.1.7
+
   examples/sproutboat-worker:
     dependencies:
       '@alchemy.run/cloudflare':
@@ -12168,6 +12186,9 @@ importers:
       '@alchemy.run/cloudflare':
         specifier: workspace:*
         version: link:../cloudflare
+      '@alchemy.run/sql':
+        specifier: workspace:*
+        version: link:../sql
       '@distilled.cloud/core':
         specifier: 1.0.0-rc.21
         version: 1.0.0-rc.21(effect@4.1.7)
