@@ -137,6 +137,10 @@ describe("sproutd pool settings", () => {
 
 // --- The box: a real deploy over SSH ------------------------------------------
 
+/** The apps' names: `${stack}-${stage}-${id}`, lowercased. */
+const API = "sproutdpool-pool-api";
+const HELLO = "sproutdpool-pool-hello";
+
 const BOX = process.env.SPROUTD_POOL_KEY !== undefined;
 const FIXTURE = `${import.meta.dirname}/fixtures/pool/stack.ts`;
 const INTEGRATION = `${import.meta.dirname}/../..`;
@@ -179,23 +183,23 @@ describe.sequential("sproutd pool on a box over SSH", () => {
       const first = yield* alchemy("deploy");
       expect(first.status, first.stderr.slice(-2000)).toBe(0);
 
-      const hello = yield* curl("hello", "/");
+      const hello = yield* curl(HELLO, "/");
       expect(hello).toBe("hello from sproutd\n\n200");
-      const posted = yield* curl("api", "/rooms/a6?author=pool", [
+      const posted = yield* curl(API, "/rooms/a6?author=pool", [
         "-X",
         "POST",
         "--data-binary",
         "hi",
       ]);
-      const history = yield* curl("api", "/rooms/a6");
+      const history = yield* curl(API, "/rooms/a6");
       expect(history.endsWith("\n200"), `${posted} / ${history}`).toBe(true);
       expect(history).toContain('"text":"hi"');
 
       // A change to one Worker redeploys it while the other keeps serving.
       const second = yield* alchemy("deploy", { SPROUTD_POOL_GREETING: "hej" });
       expect(second.status, second.stderr.slice(-2000)).toBe(0);
-      expect(yield* curl("hello", "/")).toBe("hej from sproutd\n\n200");
-      expect(yield* curl("api", "/rooms/a6")).toContain('"text":"hi"');
+      expect(yield* curl(HELLO, "/")).toBe("hej from sproutd\n\n200");
+      expect(yield* curl(API, "/rooms/a6")).toContain('"text":"hi"');
 
       const gone = yield* alchemy("destroy");
       expect(gone.status, gone.stderr.slice(-2000)).toBe(0);
