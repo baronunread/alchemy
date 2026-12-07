@@ -29,5 +29,7 @@ export const Box = SproutdSsh.Host("Box", {
   },
   kit: optional(process.env.SPROUTD_POOL_KIT, process.env.SPROUTD_POOL_KIT_SHA256),
   reapMs: 5_000,
+  // The suite destroys its stack: take the apps' data with it, so a run on the same box starts clean.
+  retainData: false,
   ...(process.env.SPROUTD_POOL_COMPILE === "box" ? { compile: "box" as const } : {}),
 });
