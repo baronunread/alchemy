@@ -302,6 +302,14 @@ export interface InstallScriptOptions {
 const LAST_GOOD = `${INSTALL_DIR}/.last-good`;
 const LAST_GOOD_UNIT = `${INSTALL_DIR}/.last-good.unit`;
 const LAST_GOOD_PROBE = `${INSTALL_DIR}/.last-good.probe`;
+/** The good release before the last one, kept so a failed app deploy can go back to it. */
+const PREVIOUS_GOOD = `${INSTALL_DIR}/.previous-good`;
+const PREVIOUS_GOOD_UNIT = `${INSTALL_DIR}/.previous-good.unit`;
+const PREVIOUS_GOOD_PROBE = `${INSTALL_DIR}/.previous-good.probe`;
+/** A release the apps were reverted away from, switched to again once its apps deploy. */
+const PENDING = `${INSTALL_DIR}/.pending`;
+const PENDING_UNIT = `${INSTALL_DIR}/.pending.unit`;
+const PENDING_PROBE = `${INSTALL_DIR}/.pending.probe`;
 /** Held while a reconcile runs, so two reconciles of one box never interleave. */
 const LOCK = `${INSTALL_DIR}/.lock`;
 
@@ -434,6 +442,13 @@ export const installScript = (options: InstallScriptOptions): string => {
     "",
     `probe=${quote(probe)}`,
     `if [ "$started" = 1 ] && wait_ready "$probe"; then`,
+    `  # a switch keeps the release it replaced as the previous good one, for a revert`,
+    `  if [ -n "$good" ] && [ "$good" != "$V" ] && [ -f ${LAST_GOOD_UNIT} ]; then`,
+    `    printf '%s\\n' "$good" | ${root}tee ${PREVIOUS_GOOD} >/dev/null`,
+    `    ${root}cp ${LAST_GOOD_UNIT} ${PREVIOUS_GOOD_UNIT}`,
+    `    if [ -f ${LAST_GOOD_PROBE} ]; then ${root}cp ${LAST_GOOD_PROBE} ${PREVIOUS_GOOD_PROBE}; else printf '%s\\n' "$probe" | ${root}tee ${PREVIOUS_GOOD_PROBE} >/dev/null; fi`,
+    `  fi`,
+    `  ${root}rm -f ${PENDING} ${PENDING_UNIT} ${PENDING_PROBE}`,
     `  # the new last good release, its unit and its probe; then prune the rest`,
     `  printf '%s\\n' "$V" | ${root}tee ${LAST_GOOD} >/dev/null`,
     `  ${root}cp ${UNIT_PATH} ${LAST_GOOD_UNIT}`,
@@ -468,6 +483,132 @@ export const installScript = (options: InstallScriptOptions): string => {
     `    echo "rollback_failed=$(basename "$good")" >&2`,
     `  fi`,
     `fi`,
+    `exit 1`,
+    "",
+  ].join("\n");
+};
+
+/** The lock, `restart` and `wait_ready` steps the revert and resume scripts share. */
+const switchPrelude = (root: string, timeout: number): string[] => [
+  "set -eu",
+  `${root}install -d -m 0755 ${INSTALL_DIR}`,
+  `${root}touch ${LOCK}`,
+  `exec 9< ${LOCK}`,
+  `if ! flock -w 300 9; then echo "another install of sproutd is running on this box" >&2; exit 1; fi`,
+  `start() {`,
+  `  ${root}systemctl reset-failed ${UNIT_NAME} >/dev/null 2>&1 || true`,
+  `  ${root}systemctl restart ${UNIT_NAME}`,
+  `}`,
+  `wait_ready() {`,
+  `  i=0`,
+  `  while [ "$i" -lt ${timeout} ]; do`,
+  `    if curl -fsS --max-time 2 -o /dev/null "$1" 2>/dev/null; then return 0; fi`,
+  `    i=$((i + 1))`,
+  `    sleep 1`,
+  `  done`,
+  `  return 1`,
+  `}`,
+  /** Point `current` at "$1" with unit file "$2", reload systemd and restart. */
+  `switch_to() {`,
+  `  ${root}install -m 0644 "$2" ${UNIT_PATH}`,
+  `  ${root}ln -sfn "$1" "${INSTALL_DIR}/.current.new"`,
+  `  ${root}mv -T "${INSTALL_DIR}/.current.new" ${CURRENT_LINK}`,
+  `  ${root}systemctl daemon-reload`,
+  `  start`,
+  `}`,
+  `cur="$(readlink ${CURRENT_LINK} 2>/dev/null || true)"`,
+];
+
+/**
+ * Go back from `from` to `to`, the good release before it, after the apps
+ * compiled for `from` failed to deploy: under the install's `flock`, the
+ * release, its unit and its probe are kept as pending, the previous good
+ * release and unit are put back and restarted, and `/ready` is awaited. It
+ * prints `reverted=<to>` (or `revert=skipped` when the box no longer runs
+ * `from`); a revert that cannot be done writes why to stderr and exits
+ * non-zero. {@link resumeScript} switches to the pending release again.
+ */
+export const revertScript = (input: {
+  readonly from: string;
+  readonly to: string;
+  readonly sudo: boolean;
+  readonly readyTimeoutSeconds?: number;
+}): string => {
+  const root = as(input.sudo);
+  const from = `${INSTALL_DIR}/${input.from}`;
+  const to = `${INSTALL_DIR}/${input.to}`;
+  return [
+    ...switchPrelude(root, input.readyTimeoutSeconds ?? 60),
+    `from=${quote(from)}`,
+    `to=${quote(to)}`,
+    `if [ "$cur" != "$from" ]; then echo revert=skipped; exit 0; fi`,
+    `prev="$(cat ${PREVIOUS_GOOD} 2>/dev/null || true)"`,
+    `if [ "$prev" != "$to" ] || [ ! -x "$to/sproutd" ] || [ ! -f ${PREVIOUS_GOOD_UNIT} ]; then`,
+    `  echo "sproutd ${input.to} is not kept on the box as the previous good release: nothing to go back to" >&2`,
+    `  exit 1`,
+    `fi`,
+    `printf '%s\\n' "$from" | ${root}tee ${PENDING} >/dev/null`,
+    `${root}cp ${UNIT_PATH} ${PENDING_UNIT}`,
+    `if [ -f ${LAST_GOOD_PROBE} ]; then ${root}cp ${LAST_GOOD_PROBE} ${PENDING_PROBE}; fi`,
+    `probe="$(cat ${PREVIOUS_GOOD_PROBE} 2>/dev/null || cat ${LAST_GOOD_PROBE})"`,
+    `if switch_to "$to" ${PREVIOUS_GOOD_UNIT} && wait_ready "$probe"; then`,
+    `  printf '%s\\n' "$to" | ${root}tee ${LAST_GOOD} >/dev/null`,
+    `  ${root}cp ${PREVIOUS_GOOD_UNIT} ${LAST_GOOD_UNIT}`,
+    `  printf '%s\\n' "$probe" | ${root}tee ${LAST_GOOD_PROBE} >/dev/null`,
+    `  echo "reverted=${input.to}"`,
+    `  exit 0`,
+    `fi`,
+    `${root}journalctl -u ${UNIT_NAME} -n 30 --no-pager 1>&2 || true`,
+    `echo "sproutd ${input.to} did not answer GET /ready after the revert" >&2`,
+    `exit 1`,
+    "",
+  ].join("\n");
+};
+
+/**
+ * Switch the box to `version` again when a revert left it pending (the box
+ * runs an older release, `version` is unpacked, and its unit was kept):
+ * under the install's `flock`, restart on it and await `/ready`. It prints
+ * `resumed=<version>`, or `resume=none` when the box already runs it. When
+ * the box runs another release and nothing is pending, it fails: the install
+ * of `version` has to run first. A resumed release that does not answer is
+ * put back to the one the box ran.
+ */
+export const resumeScript = (input: {
+  readonly version: string;
+  readonly sudo: boolean;
+  readonly readyTimeoutSeconds?: number;
+}): string => {
+  const root = as(input.sudo);
+  const release = `${INSTALL_DIR}/${input.version}`;
+  return [
+    ...switchPrelude(root, input.readyTimeoutSeconds ?? 60),
+    `V=${quote(release)}`,
+    `if [ "$cur" = "$V" ]; then echo resume=none; exit 0; fi`,
+    `pending="$(cat ${PENDING} 2>/dev/null || true)"`,
+    `if [ "$pending" != "$V" ] || [ ! -x "$V/sproutd" ] || [ ! -f ${PENDING_UNIT} ]; then`,
+    `  echo "the box runs $(basename "$cur"), not sproutd ${input.version}, and no switch to it is pending: deploy the install of ${input.version} first" >&2`,
+    `  exit 1`,
+    `fi`,
+    `good_unit="$(mktemp)"`,
+    `trap 'rm -f "$good_unit"' EXIT`,
+    `cp ${UNIT_PATH} "$good_unit"`,
+    `good_probe="$(cat ${LAST_GOOD_PROBE} 2>/dev/null || true)"`,
+    `probe="$(cat ${PENDING_PROBE} 2>/dev/null || echo "$good_probe")"`,
+    `if switch_to "$V" ${PENDING_UNIT} && wait_ready "$probe"; then`,
+    `  printf '%s\\n' "$cur" | ${root}tee ${PREVIOUS_GOOD} >/dev/null`,
+    `  ${root}cp "$good_unit" ${PREVIOUS_GOOD_UNIT}`,
+    `  printf '%s\\n' "$good_probe" | ${root}tee ${PREVIOUS_GOOD_PROBE} >/dev/null`,
+    `  printf '%s\\n' "$V" | ${root}tee ${LAST_GOOD} >/dev/null`,
+    `  ${root}cp ${PENDING_UNIT} ${LAST_GOOD_UNIT}`,
+    `  printf '%s\\n' "$probe" | ${root}tee ${LAST_GOOD_PROBE} >/dev/null`,
+    `  ${root}rm -f ${PENDING} ${PENDING_UNIT} ${PENDING_PROBE}`,
+    `  echo "resumed=${input.version}"`,
+    `  exit 0`,
+    `fi`,
+    `${root}journalctl -u ${UNIT_NAME} -n 30 --no-pager 1>&2 || true`,
+    `echo "sproutd ${input.version} did not answer GET /ready; back on $(basename "$cur")" >&2`,
+    `switch_to "$cur" "$good_unit" || true`,
     `exit 1`,
     "",
   ].join("\n");
