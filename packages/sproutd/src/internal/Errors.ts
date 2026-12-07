@@ -104,6 +104,11 @@ export class InstallFailed extends Data.TaggedError("Sproutd.InstallFailed")<{
   readonly step: string;
   /** The last lines of the box's journal, when the service did not start. */
   readonly journal?: string | undefined;
+  /**
+   * The release the box was rolled back to, when the new one did not answer
+   * `/ready` and the last release that did is serving again.
+   */
+  readonly rolledBackTo?: string | undefined;
   readonly message: string;
 }> {}
 
