@@ -18,7 +18,8 @@ import { PORT_BASE, PORT_RANGE } from "@alchemy.run/sproutd/internal/Naming";
  * example's Effect Worker and Durable Object, and a plain Worker) to a real
  * Linux box over SSH, checks the apps answer, redeploys a change, and
  * destroys the stack. It is off unless `SPROUTD_POOL_KEY` names the private
- * key of the box's SSH user; the box is described by the environment
+ * key of the box's SSH user; it also applies a D1 migration and, on the
+ * redeploy, a second one; the box is described by the environment
  * `fixtures/pool/box.ts` reads (`SPROUTD_POOL_HOST`, `_USER`, `_VERSION`,
  * `_RELEASE`, `_RELEASE_SHA256`, `_KIT`, `_KIT_SHA256`). The suite runs on
  * the box itself (a boat VM): until sproutd listens on each Worker's own
@@ -140,6 +141,7 @@ describe("sproutd pool settings", () => {
 /** The apps' names: `${stack}-${stage}-${id}`, lowercased. */
 const API = "sproutdpool-pool-api";
 const HELLO = "sproutdpool-pool-hello";
+const CATALOG = "sproutdpool-pool-catalog";
 
 const BOX = process.env.SPROUTD_POOL_KEY !== undefined;
 const FIXTURE = `${import.meta.dirname}/fixtures/pool/stack.ts`;
@@ -195,13 +197,26 @@ describe.sequential("sproutd pool on a box over SSH", () => {
       expect(history.endsWith("\n200"), `${posted} / ${history}`).toBe(true);
       expect(history).toContain('"text":"hi"');
 
+      // The D1 migrations baked into the bundle run once, on first use.
+      expect(yield* curl(CATALOG, "/tables")).toBe('["d1_migrations","items"]\n200');
+      expect(yield* curl(CATALOG, "/add")).toBe("added\n200");
+      expect(yield* curl(CATALOG, "/items")).toBe('{"items":1}\n200');
+      expect(yield* curl(CATALOG, "/history")).toBe('["0001_items.sql"]\n200');
+
       // A change to one Worker redeploys it while the other keeps serving.
-      const second = yield* alchemy("deploy", { SPROUTD_POOL_GREETING: "hej" });
+      const second = yield* alchemy("deploy", {
+        SPROUTD_POOL_GREETING: "hej",
+        SPROUTD_POOL_MIGRATIONS: "v2",
+      });
       expect(second.status, second.stderr.slice(-2000)).toBe(0);
       expect(yield* curl(HELLO, "/")).toBe("hej from sproutd\n\n200");
       expect(yield* curl(API, "/rooms/a6")).toContain('"text":"hi"');
+      // Only the new migration ran: the first one, and the row, are untouched.
+      expect(yield* curl(CATALOG, "/tables")).toBe('["d1_migrations","items","tags"]\n200');
+      expect(yield* curl(CATALOG, "/items")).toBe('{"items":1}\n200');
+      expect(yield* curl(CATALOG, "/history")).toBe('["0001_items.sql","0002_tags.sql"]\n200');
 
-      const gone = yield* alchemy("destroy");
+      const gone = yield* alchemy("destroy", { SPROUTD_POOL_MIGRATIONS: "v2" });
       expect(gone.status, gone.stderr.slice(-2000)).toBe(0);
       const after = NodeChildProcess.spawnSync(
         "sh",
