@@ -345,17 +345,18 @@ const releaseOwner = (entry: string) => {
 };
 
 /**
- * A call to the operator API: the socket path and the token are read on the
- * box (as root, the socket being the daemon's), and the token goes to `curl`
- * on stdin (`-H @-`) from the shell's own `printf`, so it is never in any
- * process's arguments.
+ * A call to the operator API. The daemon answers only its own user (it checks
+ * the peer of its socket), so the script, running as root, reads the socket
+ * path and the token and runs `curl` as `sproutd` through `runuser`. The
+ * token goes to `curl` on stdin (`-H @-`) from the shell's own `printf`, so
+ * it is never in any process's arguments.
  */
 const apiScript = (stateDir: string, method: "GET" | "POST", route: string) =>
   [
     "set -eu",
     `sock="$(cat ${quote(`${stateDir}/admin.path`)})"`,
     `printf 'Authorization: Bearer %s\\n' "$(cat ${quote(`${stateDir}/admin.token`)})" |`,
-    `  curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
+    `  runuser -u sproutd -- curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
     "",
   ].join("\n");
 
