@@ -65,7 +65,7 @@ const kv = (name: string, namespace: string): WorkerBinding => ({
 
 describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
   it("writes the name, the bundled entry, compatibility and the port", async () => {
-    const { config, secretNames, experimental } = await configOf(worker());
+    const { config, secretNames, experimental, warnings } = await configOf(worker());
     expect(config).toStrictEqual({
       name: "api",
       main: "/app/main.mjs",
@@ -75,9 +75,10 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
     });
     expect(secretNames).toStrictEqual([]);
     expect(experimental).toBe(false);
+    expect(warnings).toStrictEqual([]);
   });
 
-  it("maps plain_text and json bindings to vars, and keeps secrets out", async () => {
+  it("maps plain_text and json bindings to vars, and declares the secret names", async () => {
     const { config, secretNames } = await configOf(
       worker({
         bindings: [
@@ -85,8 +86,12 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
           { type: "json", name: "LIMITS", json: { cpuMs: 50, region: "nbg1" } },
           { type: "json", name: "COUNT", json: 3 },
           { type: "secret_text", name: "TOKEN" },
+          { type: "secret_text", name: "API_KEY" },
         ],
-        secrets: { TOKEN: Redacted.make("never-in-the-file") },
+        secrets: {
+          TOKEN: Redacted.make("never-in-the-file"),
+          API_KEY: Redacted.make("also-never-in-the-file"),
+        },
       }),
     );
     expect(config.vars).toStrictEqual({
@@ -94,8 +99,12 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
       GREETING: "hello",
       LIMITS: { cpuMs: 50, region: "nbg1" },
     });
-    expect(secretNames).toStrictEqual(["TOKEN"]);
+    // The names, sorted, are what the build turns into `env.TOKEN` and
+    // `env.API_KEY`; the values stay in `secrets.env` on the box.
+    expect(config.secrets).toStrictEqual({ required: ["API_KEY", "TOKEN"] });
+    expect(secretNames).toStrictEqual(["API_KEY", "TOKEN"]);
     expect(JSON.stringify(config)).not.toContain("never-in-the-file");
+    expect(JSON.stringify(config)).not.toContain("also-never-in-the-file");
   });
 
   it("maps a Durable Object namespace of this Worker, SQLite as a migration", async () => {
@@ -184,20 +193,47 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
 
   it("maps a service binding and asks for --experimental", async () => {
     const { config, experimental } = await configOf(
+      worker({ bindings: [{ type: "service", name: "PEER", service: "peer" }] }),
+    );
+    expect(config.services).toStrictEqual([{ binding: "PEER", service: "peer" }]);
+    expect(experimental).toBe(true);
+  });
+
+  it("refuses a service binding with a named entrypoint", async () => {
+    const error = await refusalOf(
       worker({
         bindings: [
           { type: "service", name: "PEER", service: "peer", entrypoint: "Api" },
         ],
       }),
     );
-    expect(config.services).toStrictEqual([
-      { binding: "PEER", service: "peer", entrypoint: "Api" },
-    ]);
-    expect(experimental).toBe(true);
+    expect(error._tag).toBe("Sproutd.BindingRefused");
+    expect((error as { binding: string }).binding).toBe("PEER");
+    expect(error.message).toContain("'Api'");
+    expect(error.message).toContain("named entrypoints");
   });
 
-  it("maps an Analytics Engine binding and asks for --experimental", async () => {
-    const { config, experimental } = await configOf(
+  it("refuses a service binding with props", async () => {
+    const error = await refusalOf(
+      worker({
+        bindings: [
+          {
+            type: "service",
+            name: "PEER",
+            service: "peer",
+            // Alchemy carries a per-binding value as a JSON binding.
+            props: { type: "json", name: "PEER_PROPS", json: { tenant: "acme" } },
+          },
+        ],
+      }),
+    );
+    expect(error._tag).toBe("Sproutd.BindingRefused");
+    expect((error as { binding: string }).binding).toBe("PEER");
+    expect(error.message).toContain("props");
+  });
+
+  it("maps an Analytics Engine binding, asks for --experimental, and warns about the sink", async () => {
+    const { config, experimental, warnings } = await configOf(
       worker({
         bindings: [{ type: "analytics_engine", name: "EVENTS", service: "collector" }],
       }),
@@ -206,6 +242,10 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
       { binding: "EVENTS", dataset: "EVENTS" },
     ]);
     expect(experimental).toBe(true);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("'EVENTS'");
+    expect(warnings[0]).toContain("'collector'");
+    expect(warnings[0]).toContain("forwards none");
   });
 
   it("maps a rate limit binding", async () => {
@@ -433,6 +473,50 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
       expect(error.message).toContain("service binding");
     });
   }
+
+  it("lets one Worker produce and consume its queue", async () => {
+    await Effect.runPromise(
+      checkPool([
+        worker({
+          bindings: [{ type: "queue", name: "JOBS", queue: "jobs" }],
+          queueConsumers: [{ queue: "jobs" }],
+        }),
+      ]),
+    );
+  });
+
+  it("lets one Worker consume a queue it does not send to", async () => {
+    // The build gives such a Worker a binding named after the queue, so it is
+    // one app's own queue, as sproutd serves it.
+    await Effect.runPromise(checkPool([worker({ queueConsumers: [{ queue: "jobs" }] })]));
+  });
+
+  it("refuses a queue whose consumer is another Worker", async () => {
+    const error = await poolRefusalOf([
+      worker({ bindings: [{ type: "queue", name: "JOBS", queue: "jobs" }] }),
+      worker({ id: "Admin", queueConsumers: [{ queue: "jobs" }] }),
+    ]);
+    expect(error._tag).toBe("Sproutd.CrossWorkerQueueRefused");
+    expect((error as { queue: string }).queue).toBe("jobs");
+    expect((error as { producers: ReadonlyArray<string> }).producers).toStrictEqual(["Api"]);
+    expect((error as { consumers: ReadonlyArray<string> }).consumers).toStrictEqual(["Admin"]);
+    expect(error.message).toContain("'jobs'");
+    expect(error.message).toContain("'Api'");
+    expect(error.message).toContain("'Admin'");
+    expect(error.message).toContain("private to its app");
+  });
+
+  it("refuses a queue two Workers send to", async () => {
+    const error = await poolRefusalOf([
+      worker({ bindings: [{ type: "queue", name: "JOBS", queue: "jobs" }] }),
+      worker({ id: "Admin", bindings: [{ type: "queue", name: "JOBS", queue: "jobs" }] }),
+    ]);
+    expect(error._tag).toBe("Sproutd.CrossWorkerQueueRefused");
+    expect((error as { producers: ReadonlyArray<string> }).producers).toStrictEqual([
+      "Admin",
+      "Api",
+    ]);
+  });
 
   // The rooms example, as its pool hands it over: api.ts imports the Room
   // class (room.ts) and is provided the pool from cluster.ts. A pool adds

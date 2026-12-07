@@ -21,6 +21,7 @@ import * as Effect from "effect/Effect";
 import {
   BindingRefused,
   CrossWorkerObjectRefused,
+  CrossWorkerQueueRefused,
   SharedDataRefused,
   type SproutdRefusal,
   WorkerFeatureRefused,
@@ -65,9 +66,15 @@ export interface WranglerConfig {
     producers?: ReadonlyArray<Readonly<{ binding: string; queue: string }>>;
     consumers?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   }>;
-  readonly services?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  readonly services?: ReadonlyArray<Readonly<{ binding: string; service: string }>>;
   readonly assets?: Readonly<Record<string, unknown>>;
   readonly triggers?: Readonly<{ crons: ReadonlyArray<string> }>;
+  /**
+   * The names of the Worker's secrets, never their values: the build reads
+   * this list and declares exactly these names as the app's environment, so
+   * `env.NAME` is defined. The values come from `secrets.env` on the box.
+   */
+  readonly secrets?: Readonly<{ required: ReadonlyArray<string> }>;
   readonly analytics_engine_datasets?: ReadonlyArray<
     Readonly<{ binding: string; dataset: string }>
   >;
@@ -80,10 +87,16 @@ export interface WranglerConfig {
 /** What a Worker's description becomes: its wrangler file and what the pool does beside it. */
 export interface WranglerOutput {
   readonly config: WranglerConfig;
-  /** The names of the Worker's secret bindings: never in `config`, written to `secrets.env`. */
+  /** The names of the Worker's secret bindings, also in `config.secrets.required`: never a value, which is written to `secrets.env`. */
   readonly secretNames: ReadonlyArray<string>;
   /** `sproutd serve` needs `--experimental`: the Worker has a service, an Analytics Engine or an assets binding. */
   readonly experimental: boolean;
+  /**
+   * What the pool cannot deliver as asked, one sentence each, for it to
+   * print: a binding that is served differently from Cloudflare, such as an
+   * Analytics Engine sink that receives no data.
+   */
+  readonly warnings: ReadonlyArray<string>;
 }
 
 /** The binding a refusals names, as `BindingRefused` wants it. */
@@ -188,6 +201,7 @@ export const toWrangler = (
     }
     let assetsBinding: string | undefined;
     let experimental = false;
+    const warnings: string[] = [];
 
     for (const binding of bindings) {
       switch (binding.type) {
@@ -242,6 +256,11 @@ export const toWrangler = (
           );
         case "analytics_engine":
           analyticsEngineDatasets.push({ binding: binding.name, dataset: binding.name });
+          warnings.push(
+            `Worker '${worker.id}' binds '${binding.name}' as an Analytics Engine dataset whose sink is '${binding.service}'. ` +
+              `sproutd stores the data points in the app's own state, with no SQL API to query them, and forwards none to '${binding.service}': ` +
+              `read them in the app, or host the Worker on a Workerd pool.`,
+          );
           experimental = true;
           break;
         case "hyperdrive":
@@ -264,12 +283,27 @@ export const toWrangler = (
           });
           break;
         case "service":
-          services.push({
-            binding: binding.name,
-            service: binding.service,
-            ...(binding.entrypoint === undefined ? {} : { entrypoint: binding.entrypoint }),
-            ...(binding.props === undefined ? {} : { props: binding.props.json }),
-          });
+          if (binding.entrypoint !== undefined) {
+            return yield* new BindingRefused({
+              worker: worker.id,
+              binding: binding.name,
+              type: binding.type,
+              message:
+                `Worker '${worker.id}' binds '${binding.name}' to the named entrypoint '${binding.entrypoint}' of Worker '${binding.service}'. ` +
+                `sproutd does not serve named entrypoints yet: only the callee's default export is reachable. Call the default export, or host both Workers on a Workerd pool.`,
+            });
+          }
+          if (binding.props !== undefined) {
+            return yield* new BindingRefused({
+              worker: worker.id,
+              binding: binding.name,
+              type: binding.type,
+              message:
+                `Worker '${worker.id}' binds '${binding.name}' to Worker '${binding.service}' with props. ` +
+                `sproutd does not serve per-binding props yet: the callee's default export receives no props. Pass the value in the request, or host both Workers on a Workerd pool.`,
+            });
+          }
+          services.push({ binding: binding.name, service: binding.service });
           experimental = true;
           break;
         case "worker_loader":
@@ -369,9 +403,14 @@ export const toWrangler = (
         ? {}
         : { analytics_engine_datasets: analyticsEngineDatasets }),
       ...(ratelimits.length === 0 ? {} : { ratelimits }),
+      // The names only: the build declares them as the app's environment, and
+      // `serve` fills them from `secrets.env` on the box.
+      ...(secretNames.length === 0
+        ? {}
+        : { secrets: { required: [...secretNames].sort() } }),
     };
 
-    return { config, secretNames, experimental };
+    return { config, secretNames, experimental, warnings };
   });
 
 /** The KV, D1 or R2 name a binding shares, and the binding kind it is. */
@@ -395,8 +434,10 @@ const dataLabel = (type: string) =>
 /**
  * Check the Workers of one pool together: a KV, D1 or R2 name bound by two
  * Workers is refused, because sproutd keeps each app's data private to it
- * while workerd shares it by name. The refusal names the data and both
- * Workers.
+ * while workerd shares it by name; and a queue bound by two Workers is
+ * refused, because sproutd keeps every queue private to its app, so a
+ * producer in one Worker and a consumer in another would never deliver.
+ * The refusal names the data or the queue and both Workers.
  */
 export const checkPool = (
   workers: ReadonlyArray<WorkerDescription>,
@@ -431,6 +472,54 @@ export const checkPool = (
           `Workers ${names.map((name) => `'${name}'`).join(" and ")} both bind the ${dataLabel(conflict.type)} '${conflict.dataName}'. ` +
           `sproutd keeps each app's KV, D1 and R2 data private to it, so the two would not see each other's data: ` +
           `give '${conflict.dataName}' to one of them and call it through a service binding, or host both Workers on a Workerd pool.`,
+      });
+    }
+    // Only the names reach the build (`queues.producers`), and sproutd keeps
+    // every queue private to its app: where one Worker sends and another
+    // consumes, the messages are quietly lost.
+    const queues = new Map<string, { producers: Set<string>; consumers: Set<string> }>();
+    for (const worker of workers) {
+      const sides: ReadonlyArray<readonly [string, "producers" | "consumers"]> = [
+        ...worker.bindings.flatMap((binding) =>
+          binding.type === "queue" ? ([[binding.queue, "producers"]] as const) : [],
+        ),
+        ...worker.queueConsumers.map(
+          (consumer) => [consumer.queue, "consumers"] as const,
+        ),
+      ];
+      for (const [queue, side] of sides) {
+        const entry =
+          queues.get(queue) ?? { producers: new Set<string>(), consumers: new Set<string>() };
+        entry[side].add(worker.id);
+        queues.set(queue, entry);
+      }
+    }
+    // Sorted, so a pool with two conflicts always reports the same one.
+    const crossWorkerQueues = [...queues.entries()]
+      .filter(([, entry]) => new Set([...entry.producers, ...entry.consumers]).size > 1)
+      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
+    for (const [queue, entry] of crossWorkerQueues) {
+      const producers = [...entry.producers].sort();
+      const consumers = [...entry.consumers].sort();
+      const involved = [...new Set([...producers, ...consumers])].sort();
+      const side = [
+        producers.length === 0
+          ? undefined
+          : `produced by ${producers.map((name) => `'${name}'`).join(", ")}`,
+        consumers.length === 0
+          ? undefined
+          : `consumed by ${consumers.map((name) => `'${name}'`).join(", ")}`,
+      ]
+        .filter((part) => part !== undefined)
+        .join(" and ");
+      return yield* new CrossWorkerQueueRefused({
+        queue,
+        producers,
+        consumers,
+        message:
+          `Workers ${involved.map((name) => `'${name}'`).join(" and ")} bind the queue '${queue}', ${side}. ` +
+          `sproutd keeps every queue private to its app, so a message sent in one Worker never reaches another: ` +
+          `keep the queue and everything that uses it in one Worker, or host both Workers on a Workerd pool.`,
       });
     }
   });
