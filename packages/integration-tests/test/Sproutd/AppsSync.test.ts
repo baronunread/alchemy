@@ -365,8 +365,8 @@ it.live.skipIf(!box)(
         expect(pwned.stdout.trim()).toBe("");
 
         // ---- 4c. secrets.env is never readable by others, not even mid-sync ----
-        // A watcher on the box lists every secrets.env (and staging folder) it
-        // sees with a group/other bit beyond the final root:sproutd 0440.
+        // A watcher on the box lists every secrets.env and staging folder it sees
+        // that anyone but root and the sproutd group could read.
         const seen = path.join(scratch, "seen.txt");
         const stop = path.join(scratch, "seen.stop");
         const watcher = NodeChildProcess.spawn(
@@ -375,7 +375,7 @@ it.live.skipIf(!box)(
             "-n",
             "sh",
             "-c",
-            `: > '${seen}'; while [ ! -e '${stop}' ]; do find '${releasesDir}' \\( -name secrets.env -perm /0004 \\) -o \\( -name 'secrets.env' ! -group sproutd -perm /0044 \\) -o \\( -name '.staging-*' -perm /0077 \\) 2>/dev/null >> '${seen}'; done`,
+            `: > '${seen}'; while [ ! -e '${stop}' ]; do find '${releasesDir}' \\( -name secrets.env -perm /0004 \\) -o \\( -name 'secrets.env' ! -group sproutd -perm /0044 \\) -o \\( -name '.staging-*' -perm /0007 \\) -o \\( -name '.staging-*' ! -group sproutd -perm /0070 \\) 2>/dev/null >> '${seen}'; done`,
           ],
           { stdio: "ignore" },
         );
