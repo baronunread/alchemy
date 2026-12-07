@@ -331,6 +331,23 @@ it.live.skipIf(!box)(
         expect(log).not.toContain("address already in use");
         expect(log).not.toContain("EADDRINUSE");
 
+        // ---- 3b. two syncs at once: the lock on the box runs them one after the other ----
+        yield* writeApp("sync-api", "sync-api v22", 21001);
+        const sameTime = yield* Effect.all(
+          [
+            sync({ apps: [appOf("sync-api", 21001, secretA), appOf("sync-web", 21002)] }),
+            sync({ apps: [appOf("sync-api", 21001, secretA), appOf("sync-web", 21002)] }),
+          ],
+          { concurrency: 2 },
+        );
+        // One of them deployed; the other waited, then found it confirmed.
+        expect(sameTime.map((result) => result.deployed.join(",")).sort()).toEqual([
+          "",
+          "sync-api",
+        ]);
+        expect((yield* get(port, "sync-api.test", "/")).body).toBe("sync-api v22");
+        versions.push("sync-api v22");
+
         // ---- 4. a secret change is live with no new module ----
         const secretsOnly = yield* sync({
           apps: [appOf("sync-api", 21001, secretB), appOf("sync-web", 21002)],
@@ -421,7 +438,10 @@ it.live.skipIf(!box)(
             stateDir,
             timeoutMs,
           }).pipe(Effect.result);
+        const started = Date.now();
         const firstBad = yield* badSync(8_000);
+        // The deadline holds: 8 s for the reload and the probe, plus the rollback.
+        expect(Date.now() - started).toBeLessThan(40_000);
         expect(firstBad._tag).toBe("Failure");
         if (firstBad._tag === "Failure") expect(firstBad.failure.message).toContain("Rolled back");
         expect((yield* ssh.exec(`readlink '${appsDir}/sync-web'`)).stdout.trim()).toBe(goodRelease);
