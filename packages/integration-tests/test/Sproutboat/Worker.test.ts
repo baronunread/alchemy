@@ -33,19 +33,19 @@ live(
         Effect.gen(function* () {
           yield* stack.destroy();
 
+          const worker = (props: { greeting: string; token: string }) =>
+            Cloudflare.Worker("Echo", {
+              main,
+              name: app.name,
+              crons: ["0 0 * * *"],
+              env: {
+                GREETING: props.greeting,
+                CONFIG: { nested: { value: "ok" }, count: 7 },
+                TOKEN: Redacted.make(props.token),
+              },
+            });
           const deploy = (props: { greeting: string; token: string }) =>
-            stack.deploy(
-              Cloudflare.Worker("Echo", {
-                main,
-                name: app.name,
-                crons: ["0 0 * * *"],
-                env: {
-                  GREETING: props.greeting,
-                  CONFIG: { nested: { value: "ok" }, count: 7 },
-                  TOKEN: Redacted.make(props.token),
-                },
-              }),
-            );
+            stack.deploy(worker(props));
 
           const created = yield* deploy({ greeting: "hello", token: "s3cret-value" });
           expect(created.url).toEqual(appUrl(app.name));
@@ -70,7 +70,7 @@ live(
           // Same props: nothing is uploaded, so the app's generation stays and
           // the plan says the Worker is unchanged.
           const before = yield* generationOf(created.workerName);
-          const unchanged = yield* stack.plan(deploy({ greeting: "hello", token: "s3cret-value" }));
+          const unchanged = yield* stack.plan(worker({ greeting: "hello", token: "s3cret-value" }));
           expect(unchanged.resources.Echo?.action).toEqual("noop");
           yield* deploy({ greeting: "hello", token: "s3cret-value" });
           expect(yield* generationOf(created.workerName)).toEqual(before);
