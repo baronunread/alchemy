@@ -2664,6 +2664,20 @@ export default defineConfig({
           ],
         },
         {
+          label: "sproutd",
+          items: [
+            { label: "Overview", link: "/sproutd" },
+            { label: "Setup", link: "/sproutd/setup" },
+            { label: "Servers", link: "/sproutd/servers" },
+            { label: "Compiling", link: "/sproutd/compiling" },
+            {
+              label: "Differences from workerd",
+              link: "/sproutd/differences-from-workerd",
+            },
+            { label: "Upgrading", link: "/sproutd/upgrading" },
+          ],
+        },
+        {
           label: "Effect Cluster",
           items: [
             { label: "Overview", link: "/cluster" },

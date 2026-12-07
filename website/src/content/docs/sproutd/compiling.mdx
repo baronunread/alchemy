@@ -1,0 +1,63 @@
+---
+title: Compiling
+description: How the compile kit turns a Worker's bundle into the native module sproutd runs, where it runs, and what it writes.
+---
+
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets.
+
+sproutd doesn't interpret JavaScript. Each app is compiled before it is deployed, into a native module called `module.so`, and sproutd loads that module. The compiler is the compile kit.
+
+A release is a **runtime generation**: the sproutd binary of one version, plus the headers and link inputs its compiler targets. A module built for one generation does not load in another, which is why an upgrade recompiles every app.
+
+## The kit
+
+The pool downloads one tarball, `sproutd-kit-<version>.tar.gz`, from the sproutd release named by the pool's `version`. It checks the tarball's SHA-256 against the one pinned in the package, and refuses a version with no pinned checksum.
+
+The kit holds the patched Porffor compiler, the link inputs and headers of that runtime generation, and a small `compile` driver. Nothing in it is specific to one machine: Zig, which does the linking, is downloaded for your host the first time it compiles, pinned by SHA-256.
+
+## Where it compiles
+
+By default the kit runs on the machine that runs `alchemy deploy`, and only the result is copied to the box. The box stays small, needs no compiler, and gets a compiled app like any other file in the folder `sproutd serve` watches.
+
+```typescript title="src/cluster.ts"
+import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
+
+export const Default = SproutdHetzner.Server("Default", { compile: "box" });
+```
+
+`compile: "box"` installs the kit on the server and compiles there instead. Use it when the kit doesn't run on the deploy machine, or when that machine is too small for the memory a compile takes.
+
+The kit is built for Linux x64 and for macOS on Apple silicon or Intel, and a compile there writes the module the Linux box loads. Any other host is refused at deploy, with `compile: "box"` suggested.
+
+## What a compile costs
+
+- A small Worker compiles in a few seconds. An Effect Worker takes about 40 seconds or more.
+- An Effect Worker's compile peaks at about 2.2 to 2.9 GiB of memory. The pool compiles one app at a time because of it, so a box with many Workers waits through them in turn.
+- An unchanged Worker is not compiled again: the pool caches a compiled app by its bundle, its `wrangler.jsonc` and the kit version.
+
+## The cache
+
+The kit is unpacked once into `.alchemy/sproutd/kit-<version>/`, beside your state. Compiled apps are cached there too. Neither is committed to the repository: add `.alchemy/` to `.gitignore`, as you would for any stack's state.
+
+## What it writes
+
+A compile writes three files into the app's folder:
+
+- `module.so`, the native module sproutd loads;
+- `wrangler.jsonc`, the app's configuration and bindings;
+- `build.json`, which records the compatibility date, the flags and the generation.
+
+The pool copies the folder to `/srv/sproutd/releases/<Worker>-<hash>/` and points `/srv/sproutd/apps/<Worker>` at it. sproutd picks the new version up between requests: it does not restart the box, and a module that fails to load leaves the old version serving.
+
+## What it refuses
+
+A kit exits with a code and a reason for an app it cannot compile, and the pool fails the deploy with those reasons, before anything is copied to the box. What is refused today:
+
+- `eval` and `new Function`: native code has no interpreter.
+- Dynamic `import()` with a name that isn't a literal, in a released sproutd. sproutd's main branch accepts it, so whether it is refused depends on the release your pool names.
+- WebAssembly.
+- `nodejs_compat` beyond the Node surface its compatibility date allows. There is no flag to set: the date decides which `node:` modules exist, and `cloudflare:node` is not one of them.
+
+The compatibility table in the sproutd repository has the full list.
+
+Next: [Differences from workerd](/sproutd/differences-from-workerd).

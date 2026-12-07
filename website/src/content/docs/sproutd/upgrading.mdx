@@ -1,0 +1,63 @@
+---
+title: Upgrading
+description: How a sproutd pool moves to a new sproutd release — the recompile it forces on every app, the restart, the rollback and what happens to app data.
+---
+
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets.
+
+sproutd's versions are dates: `2026.12.22` is the release of 22 December 2026. A pool names the release its box runs with `version`:
+
+```typescript title="src/cluster.ts"
+import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
+
+export const Default = SproutdHetzner.Server("Default", { version: "2026.12.22" });
+```
+
+Change it, deploy, and the pool replaces the release on the box. The package does not pin a release yet, so the dates on this page are examples.
+
+## Every app is compiled again
+
+A compiled app is tied to the runtime generation it was built against: one release's runtime can load only modules built for it, so a new release needs new modules for every app.
+
+The pool installs the new release and restarts the service on it, then compiles every app with the new generation's kit and copies each one in. The apps are down while they compile, because the new binary cannot load the old modules. With one compile at a time, expect about 40 seconds or more per Effect Worker.
+
+That is the cost of a bump: a box with many Workers spends minutes with its apps down.
+
+The compile cache is keyed by kit version too, so the first deploy after a bump compiles everything once even if nothing else changed.
+
+## The switch
+
+The pool:
+
+- downloads the new release on the box and checks its SHA-256;
+- unpacks it to `/opt/sproutd/<version>/`, keeping the previous one;
+- points `/opt/sproutd/current` at it;
+- restarts the `sproutd` service once, and waits until it answers on `/ready`.
+
+The restart stops the apps, and they stay down until their new modules are compiled and copied in: the new binary cannot load modules built for the previous generation. Before it exits, sproutd goes on accepting for its shutdown delay and finishes the requests it holds. Put a proxy in front of the box if an outage of that length is not acceptable.
+
+Then the apps are copied in, and sproutd swaps each one between requests.
+
+## What stays
+
+App data is not touched by an upgrade. `/var/lib/sproutd` holds it from one release to the next, and the pool never replaces it. Data survives the version change, and it survives a redeploy of the app.
+
+The previous release's directory stays on the box, so a version you name again is already there. The pool deletes directories older than the previous one.
+
+## Rolling back
+
+Name the previous version again and deploy:
+
+```typescript title="src/cluster.ts"
+export const Default = SproutdHetzner.Server("Default", { version: "2026.12.15" });
+```
+
+Apps are compiled for that generation too, and are down for it, as in an upgrade. Data written under the newer release stays on the box.
+
+## A version the pool doesn't know
+
+The pool only installs a release whose SHA-256 it has pinned, and only compiles with a kit it can verify. Naming a version with no entry is refused, with the version in the error, before anything is downloaded. Upgrade `@alchemy.run/sproutd` to a package that knows the release you want.
+
+## Removing a Worker
+
+Remove a Worker from the Stack and deploy, and the pool removes its folder from `/srv/sproutd/apps`. sproutd unhosts it after its grace period, and its data stays in `/var/lib/sproutd` unless you delete it from the box yourself.
