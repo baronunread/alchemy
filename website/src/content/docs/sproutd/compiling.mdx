@@ -1,0 +1,61 @@
+---
+title: Compiling
+description: How the compile kit turns a Worker's bundle into the native module sproutd runs, where it runs, and what it writes.
+---
+
+sproutd runs code you trust. It is not a sandbox: every app runs as your user, and it can read the rest of the box.
+
+sproutd doesn't interpret JavaScript. Each app is compiled before it is deployed, into a native module called `module.so`, and sproutd loads that module. The compiler is the compile kit.
+
+## The kit
+
+The pool downloads one tarball, `sproutd-kit-<version>.tar.gz`, from the sproutd release named by the pool's `version`. It checks the tarball's SHA-256 against the one pinned in the package, and refuses a version with no pinned checksum.
+
+The kit holds the patched Porffor compiler, the link inputs and headers of that runtime generation, and a small `compile` driver. Nothing in it is specific to one machine: Zig, which does the linking, is downloaded for your host the first time it compiles, pinned by SHA-256.
+
+## Where it compiles
+
+By default the kit runs on the machine that runs `alchemy deploy`, and only the result is copied to the box. The box stays small, needs no compiler, and gets a compiled app like any other file in the folder `sproutd serve` watches.
+
+```typescript title="src/cluster.ts"
+import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
+
+export const Default = SproutdHetzner.Server("Default", { compile: "box" });
+```
+
+`compile: "box"` installs the kit on the server and compiles there instead. Use it when the kit doesn't run on the deploy machine, or when that machine is too small for the memory a compile takes.
+
+The kit runs on Linux x64 and arm64, and on macOS with an Apple-silicon or an Intel chip. Anywhere else, the pool says so and suggests `compile: "box"`.
+
+## What a compile costs
+
+- Compiling one app takes a few seconds, and up to about a minute for a large Effect Worker.
+- It takes up to about 1.2 GB of memory while it runs, so the pool starts only as many compiles at once as your free memory allows.
+- An unchanged Worker is not compiled again: the pool caches a compiled app by its bundle, its `wrangler.jsonc` and the kit version.
+
+## The cache
+
+The kit is unpacked once into `.alchemy/sproutd/kit-<version>/`, beside your state. Compiled apps are cached there too. Neither is committed to the repository: add `.alchemy/` to `.gitignore`, as you would for any stack's state.
+
+## What it writes
+
+A compile writes three files into the app's folder:
+
+- `module.so`, the native module sproutd loads;
+- `wrangler.jsonc`, the app's configuration and bindings;
+- `build.json`, which records the compatibility date, the flags and the generation.
+
+The pool copies the folder to `/srv/sproutd/releases/<Worker>-<hash>/` and points `/srv/sproutd/apps/<Worker>` at it. sproutd picks the new version up between requests: it does not restart the box, and a module that fails to load leaves the old version serving.
+
+## What it refuses
+
+A kit exits with a code and a reason for an app it cannot compile, and the pool fails the deploy with those reasons, before anything is copied to the box. What is refused today:
+
+- `eval` and `new Function`: native code has no interpreter.
+- Dynamic `import()` with a name that isn't a literal.
+- WebAssembly.
+- `nodejs_compat` beyond a subset: `node:path`, `node:url`, `node:querystring` and a few more, but not `cloudflare:node`.
+
+The [sproutd compatibility table](https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md) has the full list.
+
+Next: [Differences from workerd](/sproutd/differences-from-workerd).
