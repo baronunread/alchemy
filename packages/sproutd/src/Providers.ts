@@ -1,6 +1,7 @@
 import * as Provider from "alchemy/Provider";
 import * as Layer from "effect/Layer";
 import { Apps, AppsProvider } from "./Apps.ts";
+import { Build, BuildProvider } from "./Build.ts";
 import { Install, InstallProvider } from "./Install.ts";
 
 /** Service tag bundling every sproutd provider. */
@@ -27,7 +28,7 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
  * ```
  */
 export const providers = () =>
-  Layer.effect(Providers, Provider.collection([Install, Apps])).pipe(
-    Layer.provide(Layer.mergeAll(InstallProvider(), AppsProvider())),
+  Layer.effect(Providers, Provider.collection([Build, Install, Apps])).pipe(
+    Layer.provide(Layer.mergeAll(BuildProvider(), InstallProvider(), AppsProvider())),
     Layer.orDie,
   );

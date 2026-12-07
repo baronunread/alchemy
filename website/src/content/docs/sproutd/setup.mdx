@@ -17,7 +17,7 @@ sproutd has no account and no API. It runs on a box you name, so setting up mean
 - A Linux x86-64 server, which is either a [Hetzner Cloud](/hetzner/setup) account or a box you can reach over SSH
 - Docker, only for the local Docker pool, which is coming and not needed yet
 
-The server needs `systemd`, `curl`, `sha256sum` and `tar`, and outbound HTTPS to `github.com` to download the release. The install checks the platform, systemd and the tools before it writes anything, and names what is missing. The SSH user must be `root` or have passwordless `sudo`, because the pool creates a system user and a service for sproutd.
+The server needs `systemd`, `curl`, `sha256sum`, `tar` and `flock`, and outbound HTTPS to `github.com` to download the release. The install checks the platform, systemd and the tools before it writes anything, and names what is missing. The SSH user must be `root` or have passwordless `sudo`, because the pool creates a system user and a service for sproutd. A sudoers file with `Defaults requiretty` breaks the install, because the pool runs its steps without a terminal: turn it off for the deploy user.
 
 ## Install
 

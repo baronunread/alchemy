@@ -54,6 +54,26 @@ export const Default = SproutdSsh.Host("Default", {
 
 The user is `root` by default, and it must be `root` or have passwordless `sudo`, because the install creates a system user and a service. The install refuses a box that is not Linux x86-64, or that has no `systemd`, and says which check failed.
 
+## Host keys
+
+The pool checks the box's SSH host key on every connection. Give it with `hostKey` (the `"<type> <base64>"` that `ssh-keyscan` or `/etc/ssh/ssh_host_ed25519_key.pub` prints), or leave it out: then the key the box presents on the first deploy is kept in the stack's state (trust on first use), and every later deploy and the delete refuse a box that presents another one with `Sproutd.HostKeyMismatch`, before anything runs on it.
+
+```typescript title="src/cluster.ts"
+export const Default = SproutdSsh.Host("Default", {
+  host: "203.0.113.10",
+  privateKey: Redacted.make(readFileSync("./deploy-key", "utf8")),
+  hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA...",
+});
+```
+
+A box you rebuild gets a new host key, and the pool refuses it. Read the new key from the box over a channel you trust (its console, or the provider's API), set it as `hostKey`, and deploy. Set it before you destroy a rebuilt box too: the delete holds to the key it knows, so without it the destroy stops on `Sproutd.HostKeyMismatch`.
+
+A Hetzner Server is this stack's own, so when it no longer answers SSH at delete time (it was deleted), the pool takes it as gone. A box you already have is only taken as gone when its name no longer resolves: a timeout fails the delete with `Sproutd.BoxUnreachable`, because a VPN that is down or a firewall that drops your machine looks the same, and sproutd, the apps and their secrets would stay on the box. Reach the box and delete again, or set `SPROUTD_DELETE_UNREACHABLE=1` to drop it from the state anyway.
+
+## One pool per box
+
+A pool owns every app in the folder sproutd watches and the one `sproutd.service`, so one box hosts one pool. The install claims the box in `/opt/sproutd/.owner` with the stack, stage and pool's name, and an install or a deploy of any other pool, another stage of the same stack included, is refused with `Sproutd.BoxClaimed` before anything changes. Give each stage its own box. Destroying the pool removes the claim, and a delete never touches a box another pool claims.
+
 ## Local Docker
 
 `SproutdDocker.Container` is coming, not available yet. It will run sproutd in one container on your machine's Docker engine, with the compiled apps in the image and their data in a named volume, for trying a stack with no server. Until it lands, use Hetzner or a box you already have.
@@ -69,7 +89,8 @@ sproutd has no TLS. Put a proxy in front of the box for a certificate, such as a
 ## What the pool puts on the box
 
 - `/opt/sproutd/<version>/` holds the release, and `/opt/sproutd/current` points at it.
-- `/srv/sproutd/apps/` holds one symlink per Worker, to its current release in `/srv/sproutd/releases/`.
+- `/opt/sproutd/.owner` names the pool that claims the box.
+- `/srv/sproutd/apps/` holds one symlink per Worker, to its current release in `/srv/sproutd/releases/`. Both folders belong to `root`: the daemon only reads them.
 - `/var/lib/sproutd/` holds every app's data: its KV, D1 and R2, and its Durable Objects. It is owned by the `sproutd` user, which every app runs as, so one app can read another's data. Each app's `secrets.env` sits beside its release under `/srv/sproutd/releases/`, and every app can read that too.
 - `/etc/systemd/system/sproutd.service` runs `sproutd serve` on the apps folder and restarts it on failure.
 
