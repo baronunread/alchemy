@@ -472,7 +472,6 @@ export const openBoxSshForDelete = (
         if (kind === "unreachable") {
           const force = yield* Config.Boolean("SPROUTD_DELETE_UNREACHABLE").pipe(
             Config.withDefault(false),
-            Effect.orElseSucceed(() => false),
           );
           if (options.ownsBox === true || force) return undefined;
           return yield* new BoxUnreachable({
