@@ -27,6 +27,27 @@ export class DeployTimeout extends Data.TaggedError("SproutboatDeployTimeout")<{
   readonly message: string;
 }> {}
 
+/** The app stayed after a delete, so a replacement or a redeploy of the same name would meet it. */
+export class DeleteTimeout extends Data.TaggedError("SproutboatDeleteTimeout")<{
+  readonly project: string;
+  readonly message: string;
+}> {}
+
+/**
+ * The key belongs to another team than the one this stack deployed with (or
+ * than `SPROUTBOAT_TEAM` names). Next to nothing is touched: the app in the
+ * other team, and the app in this team that this stack never created, are both
+ * left as they are.
+ */
+export class WrongTeam extends Data.TaggedError("SproutboatWrongTeam")<{
+  readonly message: string;
+  readonly project: string | undefined;
+  /** The team the operation expected: the app's, or `SPROUTBOAT_TEAM`'s slug. */
+  readonly expected: string;
+  /** The team the key belongs to. */
+  readonly actual: string;
+}> {}
+
 /** The team used its builds for the day (429 `quota-builds`). Retrying before `retryAfterSeconds` has passed fails the same way. */
 export class BuildQuotaExceeded extends Data.TaggedError("SproutboatBuildQuotaExceeded")<{
   readonly project: string;
@@ -82,7 +103,17 @@ const sha256 = (bytes: Uint8Array) =>
 
 const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
 
-/** The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal, or `undefined` for any other body. */
+/**
+ * The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal,
+ * or `undefined` for any other body.
+ *
+ * This reads a status error's body because the SDK has no typed errors for the
+ * quota refusals yet. The Typed Error Doctrine's fix is a distilled patch
+ * (`patches/createBuild.json`: `QuotaBuildsExceeded` for the 429
+ * `reason: quota-builds`, `QuotaAppsExceeded` for the 403 `quota-apps`), which
+ * needs an upstream distilled release before this package can pin it. Until
+ * then the check stays here, and the provider errors it raises are typed.
+ */
 const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
   const fields = body as Record<string, unknown>;

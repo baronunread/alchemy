@@ -71,6 +71,13 @@ export type ProviderRequirements = Layer.Services<ReturnType<typeof providers>>;
  * Sproutboat Cloud as a `kind: "bundle"` build; credentials are a Sproutboat
  * team API key, read from `SPROUTBOAT_API_KEY` or an Alchemy profile.
  *
+ * Sproutboat Cloud refuses a bundle built for a compatibility date before
+ * `2026-11-18`. An older date is raised to it, and the deploy warns with the
+ * date the Worker asked for; set `compatibilityDate` to `2026-11-18` or later
+ * to silence the warning. `SPROUTBOAT_TEAM` pins the team every operation must
+ * find itself in, and `SPROUTBOAT_APP_DOMAIN` names the domain apps are served
+ * under when the Cloud does not report it.
+ *
  * ### Deploying a Worker to Sproutboat Cloud
  * **Example:** An Effect Worker with a Durable Object
  * ```typescript

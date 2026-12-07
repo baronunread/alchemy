@@ -23,7 +23,7 @@ export default Alchemy.Stack(
 );
 ```
 
-Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROUTBOAT_API_KEY`, or an Alchemy profile (`alchemy profile edit --add Sproutboat`). `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) points at another Sproutboat Cloud. See the [docs](https://alchemy.run/sproutboat).
+Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROUTBOAT_API_KEY`, or an Alchemy profile (`alchemy profile edit --add Sproutboat`). `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) points at another Sproutboat Cloud. `SPROUTBOAT_TEAM` pins the team every operation must find itself in. Sproutboat Cloud refuses bundles built for a compatibility date before `2026-11-18`; an older date is raised with a warning. See the [docs](https://alchemy.run/sproutboat).
 
 ## Local development
 
@@ -43,6 +43,6 @@ Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROU
 | `SPROUTBOAT_TEAM` | yes | The team slug the key must belong to; the suite fails before creating anything when the key is for another team. |
 | `SPROUTBOAT_BASE_URL` | no | API endpoint (default `https://dash.sproutboat.com`); `SPROUTBOAT_API_URL` is accepted too. |
 | `SPROUTBOAT_APP_DOMAIN` | no | The domain the Cloud serves apps under (default `sproutboat.app`). |
-| `SPROUTBOAT_TEST_RUN` | no | Suffix for app names; set it to run two copies of the suite at once. |
+| `SPROUTBOAT_TEST_RUN` | no | Suffix for app names; set it to a per-run identifier (a CI job id) to run two copies of the suite at once. |
 
-Without the first two the live tests skip. The suite's Worker cases create apps named `alchemy-live-*`, and every app a case creates — including the Durable Object fixture's engine-generated name — is deleted in a `finally` path; a full run is about five builds against the team's hourly quota.
+Without the first two the live tests skip. The suite's Worker cases create apps named `alchemy-live-*`, and every app a case creates — including the Durable Object fixture's engine-generated name — is deleted in a `finally` path; a full run is about five builds against the team's rolling 24-hour build quota.

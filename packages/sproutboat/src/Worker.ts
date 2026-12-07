@@ -15,15 +15,19 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import {
+  DeleteTimeout,
   deployBundle,
   waitUntilApplied,
+  WrongTeam,
   type BundleMetadata,
   type Module,
 } from "./internal/Deploy.ts";
 import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import {
   APP_NAME_MAX_LENGTH,
+  compatibilityDateOf,
   isValidAppName,
+  MIN_COMPATIBILITY_DATE,
   moduleType,
   toAppName,
   UnsupportedWorkerConfig,
@@ -147,7 +151,13 @@ export const LiveWorkerProvider = () =>
           stack: { name: stack.name, stage: stack.stage },
         });
 
-      const team = Effect.fn(function* () {
+      /**
+       * The team the key belongs to, and the pin `SPROUTBOAT_TEAM` places on it:
+       * with the variable set, every operation that reads, writes or deletes an
+       * app refuses to run against any other team.
+       */
+      const pinnedTeam = yield* Config.option(Config.String("SPROUTBOAT_TEAM")).pipe(Effect.orDie);
+      const team = Effect.fn(function* (project?: string) {
         const whoami = yield* getWhoami({});
         if (!whoami.organization_slug) {
           return yield* new UnsupportedWorkerConfig({
@@ -155,7 +165,16 @@ export const LiveWorkerProvider = () =>
               "The Sproutboat API key belongs to a team without a slug, so apps have no host name.",
           });
         }
-        return { id: whoami.organization, slug: whoami.organization_slug };
+        const actual = whoami.organization_slug;
+        if (pinnedTeam._tag === "Some" && pinnedTeam.value !== actual) {
+          return yield* new WrongTeam({
+            project,
+            expected: pinnedTeam.value,
+            actual,
+            message: `SPROUTBOAT_TEAM is '${pinnedTeam.value}', but the API key belongs to team '${actual}'. Refusing to touch team '${actual}'.`,
+          });
+        }
+        return { id: whoami.organization, slug: actual };
       });
 
       const observe = (project: string) =>
@@ -224,12 +243,19 @@ export const LiveWorkerProvider = () =>
           if (app === undefined) return undefined;
           const crons = app.spec?.crons ?? [];
           if (output !== undefined) {
-            // Observation over assumption: a Worker's crons and secret names
-            // can change without this stack (a CLI deploy, a rotated key).
-            // `secret:list` is not in every key's grants, and a key without
-            // it still owns the app, so keep what state recorded.
+            // Observation over assumption: a Worker's crons can change without
+            // this stack (a CLI deploy). Secrets are narrowed to the names the
+            // stack itself set: `drift --repair` reconciles from these
+            // attributes, and reporting every listed secret would make it
+            // delete one set with the CLI or the dashboard. A stack secret
+            // deleted out of band disappears from the list, so drift still
+            // reports it and repair re-adds it. `secret:list` is not in every
+            // key's grants, and a key without it still owns the app, so keep
+            // what state recorded.
             const secretNames = yield* listSecrets({ project }).pipe(
-              Effect.map((listed) => listed.secrets ?? []),
+              Effect.map((listed) =>
+                (output.secretNames ?? []).filter((name) => (listed.secrets ?? []).includes(name)),
+              ),
               Effect.catchTags({
                 Forbidden: () => Effect.succeed(output.secretNames ?? []),
                 NotFound: () => Effect.succeed(output.secretNames ?? []),
@@ -280,9 +306,14 @@ export const LiveWorkerProvider = () =>
               : { ...news, build: (desired as WorkerProps).build },
           );
           const slots = yield* source.hash(sourceContext(id, fqn, project, news), output.hash);
-          if (slots.bundle !== undefined && slots.bundle !== output.hash?.bundle) {
-            return { action: "update" } as const;
-          }
+          // Compare every slot the source owns, as Cloudflare's provider does:
+          // a source whose code lives in `input` (vite-style sources) would
+          // otherwise plan a noop for a code change.
+          const changed = (["bundle", "input", "assets"] as const).some((slot) => {
+            const next = slots[slot];
+            return next !== undefined && next !== output.hash?.[slot];
+          });
+          if (changed) return { action: "update" } as const;
           const metadata = yield* sha256Object(
             JSON.parse(
               JSON.stringify(
@@ -326,6 +357,16 @@ export const LiveWorkerProvider = () =>
             return yield* new UnsupportedWorkerConfig({
               message: `Worker "${id}" cannot be deployed to Sproutboat Cloud: ${refused.join("; ")}`,
             });
+          }
+
+          // The Cloud refuses a bundle built for a date before
+          // MIN_COMPATIBILITY_DATE. Raising it changes what the Worker runs
+          // under, so say so instead of doing it silently.
+          const compatibility = compatibilityDateOf(getCompatibility(news).date);
+          if (compatibility.raisedFrom !== undefined) {
+            yield* Effect.logWarning(
+              `Worker "${id}" sets compatibility date ${compatibility.raisedFrom}, which Sproutboat Cloud refuses; it deploys as ${compatibility.date} instead. Set a date of ${MIN_COMPATIBILITY_DATE} or later to remove this warning.`,
+            );
           }
 
           // Build with the Cloudflare provider's own source builder.
@@ -434,10 +475,10 @@ export const LiveWorkerProvider = () =>
             team: owner,
             host: liveHost,
             hash: {
-              assets: undefined,
-              bundle: built.bundle.hash,
-              input: undefined,
-              additionalWorkspaces: undefined,
+              assets: built.hash.assets,
+              bundle: built.hash.bundle ?? built.bundle.hash,
+              input: built.hash.input,
+              additionalWorkspaces: built.hash.additionalWorkspaces,
               metadata: metadataHash,
             },
             durableObjectClasses: metadata.durableObjectClasses,
@@ -447,18 +488,38 @@ export const LiveWorkerProvider = () =>
         }),
 
         delete: Effect.fn(function* ({ output }) {
+          // The app belongs to the team it was deployed with. A key of another
+          // team (a swapped CI secret, a mix-up between profiles) would delete
+          // that team's app of the same name, which this stack never created,
+          // and leave the real one. `team()` also enforces `SPROUTBOAT_TEAM`.
+          const owner = yield* team(output.workerName);
+          if (output.accountId !== undefined && output.accountId !== owner.id) {
+            return yield* new WrongTeam({
+              project: output.workerName,
+              expected: output.accountId,
+              actual: owner.id,
+              message: `Worker "${output.workerName}" was deployed to team ${output.accountId}, but the API key belongs to team ${owner.id} (${owner.slug}). Refusing to delete the app of that name on '${owner.slug}'; run the destroy with the key of the team that deployed it.`,
+            });
+          }
           yield* deleteApp({ project: output.workerName }).pipe(
             Effect.catchTag("NotFound", () => Effect.void),
           );
           // Wait until the app is gone: a replacement or a redeploy of the same
-          // name right after would otherwise meet the old app.
-          yield* observe(output.workerName).pipe(
+          // name right after would otherwise meet the old app. Reporting success
+          // while it still exists is worse than failing here.
+          const remaining = yield* observe(output.workerName).pipe(
             Effect.repeat({
               schedule: Schedule.spaced("1 second"),
               until: (app) => app === undefined,
               times: 30,
             }),
           );
+          if (remaining !== undefined) {
+            return yield* new DeleteTimeout({
+              project: output.workerName,
+              message: `app "${output.workerName}" still exists 30 seconds after its delete; a replacement or a redeploy of the same name would meet it`,
+            });
+          }
         }),
       };
     }),

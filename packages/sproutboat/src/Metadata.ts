@@ -22,12 +22,12 @@ export const SUPPORTED_BINDING_TYPES: ReadonlySet<string> = new Set([
   "json",
 ]);
 
-/** Oldest compatibility date Sproutboat Cloud accepts for an Alchemy (Effect) Worker bundle. */
-export const MIN_COMPATIBILITY_DATE = "2026-11-18";
-
 export class UnsupportedWorkerConfig extends Data.TaggedError("SproutboatUnsupportedWorkerConfig")<{
   readonly message: string;
 }> {}
+
+/** Oldest compatibility date Sproutboat Cloud accepts for an Alchemy (Effect) Worker bundle. */
+export const MIN_COMPATIBILITY_DATE = "2026-11-18";
 
 const snake = (key: string) => key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
 
@@ -250,9 +250,26 @@ export const moduleType = (file: BundleFileInput): SproutboatModuleType | undefi
   return undefined;
 };
 
+/** The compatibility date to deploy with, and the date the Worker asked for when it is too old. */
+export interface Compatibility {
+  readonly date: string;
+  /** Set when the Worker's own date is older than the Cloud accepts. */
+  readonly raisedFrom: string | undefined;
+}
+
+/**
+ * The Cloud refuses an Effect bundle built for a date before
+ * {@link MIN_COMPATIBILITY_DATE}, so an older date is raised. A raise changes
+ * what the Worker runs under, so `reconcile` warns with `raisedFrom` instead
+ * of doing it silently; set the Worker's date explicitly to silence it.
+ */
+export const compatibilityDateOf = (date: string): Compatibility =>
+  date < MIN_COMPATIBILITY_DATE
+    ? { date: MIN_COMPATIBILITY_DATE, raisedFrom: date }
+    : { date, raisedFrom: undefined };
+
 /** The compatibility date to deploy with: the Worker's own, but never older than {@link MIN_COMPATIBILITY_DATE}. */
-export const compatibilityDate = (date: string): string =>
-  date < MIN_COMPATIBILITY_DATE ? MIN_COMPATIBILITY_DATE : date;
+export const compatibilityDate = (date: string): string => compatibilityDateOf(date).date;
 
 /**
  * A Sproutboat app name: 3 to 51 lowercase letters, digits and dashes, not
