@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import type { PreconditionFailed, UnknownHetznerError } from "@distilled.cloud/hetzner/Errors";
 import * as FirewallActions from "@distilled.cloud/hetzner/firewall_actions";
 import * as ServerActions from "@distilled.cloud/hetzner/server_actions";
 import * as Servers from "@distilled.cloud/hetzner/servers";
@@ -405,6 +406,21 @@ export class ServerNotResolved extends Data.TaggedError("Hetzner.ServerNotResolv
 }> {}
 
 /**
+ * Hetzner refused to create the Server because what was asked for is not
+ * orderable there right now (`resource_unavailable`, HTTP 412) — in practice
+ * a Server type sold out in that Location, or an Image not offered in it.
+ * The request itself is valid, so retrying it unchanged keeps failing until
+ * Hetzner has capacity; name a different type or Location instead.
+ */
+export class ServerTypeUnavailable extends Data.TaggedError("Hetzner.ServerTypeUnavailable")<{
+  /** The type the create asked for. */
+  readonly serverType: string;
+  /** The Location the create asked for. */
+  readonly location: string;
+  readonly message: string;
+}> {}
+
+/**
  * The composed cloud-init document (Alchemy's bootstrap plus the Server's
  * `userData`) exceeds Hetzner's 32 KiB user-data limit.
  */
@@ -425,6 +441,21 @@ class ServerTimeout extends Data.TaggedError("ServerTimeout")<{
   serverId: number;
   status: string;
 }> {}
+
+/**
+ * Whether a create refusal says the Server type is not orderable in that
+ * Location right now. Hetzner answers it with HTTP 412 `resource_unavailable`,
+ * which the SDK maps to `PreconditionFailed`; a status it has no class for
+ * keeps the code intact on `UnknownHetznerError`. A `placement_error` is a
+ * different 412 (no room left for a Placement Group), which does recover on
+ * retry and is left alone.
+ */
+const typeUnavailable = (error: {
+  readonly _tag: string;
+}): error is PreconditionFailed | UnknownHetznerError =>
+  error._tag === "PreconditionFailed" ||
+  (error._tag === "UnknownHetznerError" &&
+    (error as { readonly code?: unknown }).code === "resource_unavailable");
 
 const asStatus = (status: string): ServerStatus => {
   switch (status) {
@@ -1082,6 +1113,18 @@ export const ServerProvider = () =>
             schedule: Schedule.spaced("5 seconds"),
             times: 8,
           }),
+          // A sold-out type is the one create failure the caller can act on
+          // and the API's own message does not name: say which type and
+          // place, so the fix is a different type or location, not a retry.
+          Effect.catchIf(typeUnavailable, (error) =>
+            Effect.fail(
+              new ServerTypeUnavailable({
+                serverType: news.serverType,
+                location,
+                message: `Hetzner could not create the ${news.serverType} Server in ${location}: ${error.message ?? error._tag} Hetzner sells capacity per type and location, so ${news.serverType} may be out of stock there. Check the type's \`locations\` for one marked \`available\`, then name another type or location.`,
+              }),
+            ),
+          ),
           Effect.catchTag("Conflict", () => Effect.undefined),
           // The deploy key is a side-effect, not a stack resource. If
           // createServer fails after minting it (quota skip, timeout),
