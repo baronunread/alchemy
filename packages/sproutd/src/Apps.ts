@@ -294,8 +294,10 @@ const ensureKitOnBox = (ssh: BoxSsh, host: string, version: string, kit: KitSour
       `curl -fsSL -o "$tmp/kit.tar.gz" ${quote(url)}`,
       `echo ${quote(`${checksum}  `)}"$tmp/kit.tar.gz" | sha256sum -c - >/dev/null || { echo "the kit at ${url.replaceAll('"', "")} is not the pinned one" >&2; exit 4; }`,
       'mkdir -p "$tmp/x" && tar -xzf "$tmp/kit.tar.gz" -C "$tmp/x"',
-      'root=$(dirname "$(find "$tmp/x" -name manifest.json | head -n 1)")',
-      '[ -f "$root/compile" ] || { echo "the kit holds no compile entry beside its manifest" >&2; exit 5; }',
+      // The kit holds other manifests (its generation's): the kit's own is the one beside `compile`.
+      'entry="$(find "$tmp/x" -maxdepth 2 -type f -name compile | head -n 1)"',
+      'root="$(dirname "${entry:-$tmp/x/none}")"',
+      '[ -f "$root/compile" ] && [ -f "$root/manifest.json" ] || { echo "the kit holds no compile entry beside its manifest" >&2; exit 5; }',
       'mkdir -p "$(dirname "$dir")" && rm -rf "$dir" && mv "$root" "$dir"',
       'echo "kit=$dir"',
     ].join("\n");
