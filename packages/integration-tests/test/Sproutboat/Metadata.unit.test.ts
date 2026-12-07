@@ -1,5 +1,6 @@
 import {
   compatibilityDate,
+  compatibilityDateOf,
   isValidAppName,
   moduleType,
   toAppName,
@@ -125,6 +126,22 @@ describe("names and dates", { tags: ["unit", "provider:sproutboat"] }, () => {
   it("never deploys with a compatibility date older than the Cloud accepts", () => {
     expect(compatibilityDate("2026-08-31")).toEqual("2026-11-18");
     expect(compatibilityDate("2026-12-01")).toEqual("2026-12-01");
+  });
+
+  it("raises a compatibility date the Cloud refuses, and says which date it replaced", () => {
+    expect(compatibilityDateOf("2026-11-18")).toEqual({
+      date: "2026-11-18",
+      raisedFrom: undefined,
+    });
+    expect(compatibilityDateOf("2026-12-01")).toEqual({
+      date: "2026-12-01",
+      raisedFrom: undefined,
+    });
+    expect(compatibilityDateOf("2024-09-23")).toEqual({
+      date: "2026-11-18",
+      raisedFrom: "2024-09-23",
+    });
+    expect(compatibilityDate("2024-09-23")).toEqual("2026-11-18");
   });
 
   it("turns a physical name into a valid app name", () => {

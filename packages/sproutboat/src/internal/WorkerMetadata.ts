@@ -19,13 +19,15 @@ export const withBoundEnv = (props: WorkerProps, bindings: WorkerBindings): Work
 };
 
 export const cronsOf = (props: WorkerProps, bindings: WorkerBindings): string[] =>
-  Array.from(new Set([...getCronBindings(bindings), ...(props.crons ?? [])])).sort();
+  Array.from(new Set([...getCronBindings(bindings), ...(props.crons ?? [])])).sort((a, b) =>
+    a.localeCompare(b),
+  );
 
 export const secretNamesOf = (bindings: { type: string; name: string }[]) =>
   bindings
     .filter((b) => b.type === "secret_text")
     .map((b) => b.name)
-    .sort();
+    .sort((a, b) => a.localeCompare(b));
 
 /**
  * Everything that is uploaded with the code and decides what the app does,

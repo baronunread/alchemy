@@ -7,6 +7,8 @@ export {
   ApplyFailed,
   BuildFailed,
   BuildQuotaExceeded,
+  DeleteTimeout,
   DeployTimeout,
+  WrongTeam,
 } from "./internal/Deploy.ts";
 export { UnsupportedWorkerConfig } from "./Metadata.ts";

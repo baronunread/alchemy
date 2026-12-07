@@ -22,7 +22,9 @@ providers: Sproutboat.providers(),
 
 Run `alchemy profile edit --add Sproutboat` and paste the key. It is saved under `~/.alchemy/credentials/<profile>/`.
 
-In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and environment credentials win over a profile even when one is selected. `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) is optional and points at another Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` (default `sproutboat.app`) names the domain that Cloud serves apps under, for an app that does not exist yet.
+In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and environment credentials win over a profile even when one is selected. `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) is optional and points at another Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` (default `sproutboat.app`) names the domain that Cloud serves apps under, for an app that does not exist yet. `SPROUTBOAT_TEAM` pins the team every operation must find itself in; a key of another team is refused rather than used.
+
+Sproutboat Cloud refuses a bundle built for a compatibility date before `2026-11-18`. An older date is raised to `2026-11-18` with a warning that names the date the Worker asked for; set `compatibilityDate` to `2026-11-18` or later to remove it.
 
 See [Profiles](/environments/profiles) for how credentials are stored and switched.
 

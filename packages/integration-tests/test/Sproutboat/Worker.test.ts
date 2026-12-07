@@ -38,6 +38,7 @@ live(
               Cloudflare.Worker("Echo", {
                 main,
                 name: app.name,
+                crons: ["0 0 * * *"],
                 env: {
                   GREETING: props.greeting,
                   CONFIG: { nested: { value: "ok" }, count: 7 },
@@ -49,6 +50,9 @@ live(
           const created = yield* deploy({ greeting: "hello", token: "s3cret-value" });
           expect(created.url).toEqual(appUrl(app.name));
           expect(created.workerName).toEqual(app.name);
+          // Cron triggers travel in the upload's `triggers` and come back on
+          // the app and in state.
+          expect(created.crons).toEqual(["0 0 * * *"]);
 
           const body = yield* fetchUntil(created.url!, (text) => text.includes('"hello"'));
           expect(JSON.parse(body)).toEqual({
@@ -59,13 +63,28 @@ live(
 
           const deployed = yield* Api.getApp({ project: created.workerName });
           expect(deployed.apply?.state).toEqual("applied");
+          expect(deployed.spec?.crons).toEqual(["0 0 * * *"]);
           const secrets = yield* Api.listSecrets({ project: created.workerName });
           expect(secrets.secrets).toContain("TOKEN");
 
-          // Same props: nothing is uploaded, so the app's generation stays.
+          // Same props: nothing is uploaded, so the app's generation stays and
+          // the plan says the Worker is unchanged.
           const before = yield* generationOf(created.workerName);
+          const unchanged = yield* stack.plan(deploy({ greeting: "hello", token: "s3cret-value" }));
+          expect(unchanged.resources.Echo?.action).toEqual("noop");
           yield* deploy({ greeting: "hello", token: "s3cret-value" });
           expect(yield* generationOf(created.workerName)).toEqual(before);
+
+          // A new `name` is a replacement, planned before anything is built.
+          const renamed = yield* stack.plan(
+            Cloudflare.Worker("Echo", {
+              main,
+              name: `${app.name}-next`,
+              crons: ["0 0 * * *"],
+              env: { GREETING: "hello", TOKEN: Redacted.make("s3cret-value") },
+            }),
+          );
+          expect(renamed.resources.Echo?.action).toEqual("replace");
 
           // A var and the secret change, the code does not.
           yield* deploy({ greeting: "hello again", token: "another-secret" });

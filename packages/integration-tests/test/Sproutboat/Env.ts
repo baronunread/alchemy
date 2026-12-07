@@ -16,10 +16,10 @@ import * as Effect from "effect/Effect";
  * | `SPROUTBOAT_TEAM` | yes | The team slug the key must belong to; the suite fails before touching anything else. |
  * | `SPROUTBOAT_BASE_URL` | no | API endpoint. Defaults to `https://dash.sproutboat.com`; `SPROUTBOAT_API_URL` is accepted too. |
  * | `SPROUTBOAT_APP_DOMAIN` | no | The domain the Cloud serves apps under. Defaults to `sproutboat.app`. |
- * | `SPROUTBOAT_TEST_RUN` | no | Suffix for app names. Set it to a random value to run two copies of the suite at once; without it the app names follow the test stage, so a rerun reuses and cleans the same apps. |
+ * | `SPROUTBOAT_TEST_RUN` | no | Suffix for app names. Set it to a per-run identifier (the CI job id, never a random value) to run two copies of the suite at once; without it the app names follow the test stage, so a rerun reuses and cleans the same apps. |
  *
  * The suite is about five builds: keep the team's build quota in mind
- * (`GET /v1/limits` reports `builds_1h`).
+ * (`GET /v1/limits` reports `builds_24h`, a rolling 24-hour window).
  */
 const apiKey =
   process.env.SPROUTBOAT_API_KEY ??
