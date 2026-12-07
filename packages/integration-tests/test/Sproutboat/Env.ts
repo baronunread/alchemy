@@ -88,7 +88,7 @@ export const liveApp = (stack: ScratchStack, slug: string) => {
       Effect.gen(function* () {
         yield* assertTestTeam;
         yield* stack.destroy();
-        return yield* body.pipe(Effect.ensuring(stack.destroy().pipe(Effect.ignore)));
+        return yield* body.pipe(Effect.ensuring(stack.destroy().pipe(Effect.orDie)));
       }),
   };
 };
