@@ -358,9 +358,13 @@ const reconcileBox = Effect.fn(function* (input: {
 const openFailure = (host: string) => (error: { readonly _tag: string } & object) =>
   error instanceof HostKeyMismatch ? error : sshFailure(error as { stderr?: string }, "connect");
 
-/** Whether `ssh`'s stderr says the box no longer exists or answers at all (not a refusal, a timeout of one step, or a key). */
-const boxIsGone = (stderr: string) =>
-  /Could not resolve hostname|Name or service not known|No route to host|Network is unreachable|Connection timed out/i.test(
+/**
+ * Whether `ssh`'s stderr says the box no longer exists or answers at all (not
+ * a refusal, a timeout of one step, or a key). Linux's ssh says `Connection
+ * timed out`, macOS's says `Operation timed out`.
+ */
+export const boxIsGone = (stderr: string) =>
+  /Could not resolve hostname|Name or service not known|No route to host|Network is unreachable|Connection timed out|Operation timed out/i.test(
     stderr,
   );
 

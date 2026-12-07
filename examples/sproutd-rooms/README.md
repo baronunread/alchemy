@@ -31,7 +31,8 @@ pool:
 +
 +// One Hetzner Server that runs sproutd, and every Worker of the stack on it.
 +// There is no bucket: sproutd keeps each app's data on the Server's disk.
-+export const Default = SproutdHetzner.Server("Default", { serverType: "cx23", location: "nbg1" });
++// cpx22 is not the cheapest type (cx23 is), but cx23 is usually out of stock.
++export const Default = SproutdHetzner.Server("Default", { serverType: "cpx22", location: "nbg1" });
 ```
 
 `alchemy.run.ts` gains the sproutd provider beside Hetzner's and workerd's:

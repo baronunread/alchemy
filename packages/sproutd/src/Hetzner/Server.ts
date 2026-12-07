@@ -13,6 +13,13 @@ import type { Providers } from "../Providers.ts";
 export interface ServerOptions extends SproutdPoolSettings {
   /**
    * Server type. `cax` types are arm64, which sproutd does not run on yet.
+   *
+   * Hetzner sells capacity per type and location, and the cheapest types sell
+   * out: `cx23` is the default because it is the cheapest x86 type, but it is
+   * often not orderable in `nbg1`, `fsn1` or `hel1`. When the type you name is
+   * out of stock there, the deploy fails with `Hetzner.ServerTypeUnavailable`
+   * naming the type and location; it does not fall back to a pricier type.
+   *
    * @default "cx23"
    */
   serverType?: string;
@@ -68,7 +75,7 @@ export interface ServerOptions extends SproutdPoolSettings {
  * **Example:** One Server for every Worker of the Stack
  * ```typescript
  * export const Default = SproutdHetzner.Server("Default", {
- *   serverType: "cx23",
+ *   serverType: "cpx22",
  *   location: "nbg1",
  * });
  * ```
