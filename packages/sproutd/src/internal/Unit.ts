@@ -146,11 +146,15 @@ const hardening = (ports: ReadonlyArray<number>): string[] => {
 };
 
 /**
- * Whether the unit sets `MemoryDenyWriteExecute=yes`. sproutd compiles apps
- * ahead of time and maps no writable-and-executable memory; set from the
- * hardened-unit run against a real `native-host` (see the PR).
+ * Whether the unit sets `MemoryDenyWriteExecute=yes`. Off until a compiled app
+ * is shown to run under it: with the real 2026-12-07 runtime the daemon starts,
+ * answers `/ready` and keeps its operator socket in `/var/lib/sproutd` under
+ * every other line of {@link hardening} and under this one too, but no app
+ * module built for that runtime was at hand to prove a request is served.
+ * sproutd itself maps no writable-and-executable memory (no `PROT_EXEC` in its
+ * source); turn it on once an app request passes under it.
  */
-const MEMORY_DENY_WRITE_EXECUTE = true;
+const MEMORY_DENY_WRITE_EXECUTE = false;
 
 /**
  * The text of `/etc/systemd/system/sproutd.service`: sproutd as the `sproutd`
