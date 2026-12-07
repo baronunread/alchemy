@@ -21,6 +21,11 @@ export interface ServerOptions extends SproutdPoolSettings {
    * @default "nbg1"
    */
   location?: string;
+  /**
+   * Labels put on the Server, its Firewall and its deploy SSH key, beside
+   * Alchemy's own ownership labels, so they can be found by a label selector.
+   */
+  labels?: Record<string, string>;
   /** Limits who may reach SSH. */
   firewall?: {
     /**
@@ -87,6 +92,7 @@ export const Server = (
       Effect.gen(function* () {
         const firewall = yield* Hetzner.Firewall(`${id}Firewall`, {
           rules: firewallRules({ sshFrom: options.firewall?.sshFrom }),
+          ...(options.labels === undefined ? {} : { labels: options.labels }),
         });
         const server = yield* Hetzner.Server(`${id}Box`, {
           serverType: options.serverType ?? "cx23",
@@ -95,6 +101,7 @@ export const Server = (
           // IPv4 deploys over SSH and serves the Workers; IPv6 would only spend an address.
           enableIpv6: false,
           firewalls: [firewall],
+          ...(options.labels === undefined ? {} : { labels: options.labels }),
         });
         return {
           host: server.ipv4 as unknown as string,
