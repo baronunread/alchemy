@@ -8,7 +8,7 @@ import { Box } from "./box.ts";
 
 /** A plain Worker beside the Effect one, on the same pool. */
 export const Hello = Workerd.Worker("Hello", {
-  main: `${import.meta.dirname}/hello.js`,
+  main: `${import.meta.dirname}/hello.mjs`,
   isExternal: true,
   env: { GREETING: process.env.SPROUTD_POOL_GREETING ?? "hello" },
 }).pipe(Effect.provide(Box));
