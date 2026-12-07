@@ -51,10 +51,15 @@ const alchemy = (command: "deploy" | "destroy", env: Record<string, string> = {}
   });
 
 /** Fail with the end of the CLI's output when a deploy or destroy that must pass did not. */
-const succeeded = (result: { status: number | null; stdout: string; stderr: string }, what: string) =>
+const succeeded = (
+  result: { status: number | null; stdout: string; stderr: string },
+  what: string,
+) =>
   result.status === 0
     ? Effect.void
-    : Effect.die(new Error(`${what} failed:\n${`${result.stdout}\n${result.stderr}`.slice(-4000)}`));
+    : Effect.die(
+        new Error(`${what} failed:\n${`${result.stdout}\n${result.stderr}`.slice(-4000)}`),
+      );
 
 /** List one kind of Hetzner resource carrying the fixture's label. */
 const listLabelled = (kind: "servers" | "firewalls" | "ssh_keys" | "primary_ips") =>
