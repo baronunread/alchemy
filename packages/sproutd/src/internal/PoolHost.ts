@@ -253,7 +253,9 @@ export const makeSproutdPool = <Req = never>(options: {
             host: box.host as unknown as string,
             user: box.user,
             privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
-            version: options.settings.version ?? DEFAULT_SPROUTD_VERSION,
+            // The install's own version, not the setting: a new version waits
+            // for the install to switch, and the apps are compiled for it.
+            version: install.version,
             appsDir: install.appsDir,
             pool: name,
             ...(options.settings.compile === undefined
