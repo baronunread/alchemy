@@ -23,7 +23,7 @@ export default Alchemy.Stack(
 );
 ```
 
-Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROUTBOAT_API_KEY`, or an Alchemy profile (`alchemy profile edit --add Sproutboat`). See the [docs](https://alchemy.run/sproutboat).
+Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROUTBOAT_API_KEY`, or an Alchemy profile (`alchemy profile edit --add Sproutboat`). `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) points at another Sproutboat Cloud. See the [docs](https://alchemy.run/sproutboat).
 
 ## Local development
 
@@ -32,3 +32,17 @@ Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROU
 - Works and tested: vars, secrets (`.dev.vars` over `env`, shared by every Worker of the stack), KV, D1 with `migrations` (applied to the engine's SQLite file), Queues with a consumer in the same Worker, Durable Objects with storage, hot reload. Cron triggers, Durable Object alarms and R2 go through the engine but are not run through this provider yet.
 - Not supported (refused with a message): service bindings between Workers, static assets, `Alchemy.remote()` resources.
 - Local D1 and Queue providers replace Cloudflare's for `alchemy dev`; KV and R2 keep Cloudflare's local providers, which only mint ids. See [`examples/sproutboat-dev`](../../examples/sproutboat-dev).
+
+## Live tests
+
+`packages/integration-tests/test/Sproutboat` deploys to a real team, so it runs only when the environment names a **test team** and reads credentials from the environment only:
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `SPROUTBOAT_API_KEY` | yes | Team API key (Deploy preset). `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are accepted too. |
+| `SPROUTBOAT_TEAM` | yes | The team slug the key must belong to; the suite fails before creating anything when the key is for another team. |
+| `SPROUTBOAT_BASE_URL` | no | API endpoint (default `https://dash.sproutboat.com`); `SPROUTBOAT_API_URL` is accepted too. |
+| `SPROUTBOAT_APP_DOMAIN` | no | The domain the Cloud serves apps under (default `sproutboat.app`). |
+| `SPROUTBOAT_TEST_RUN` | no | Suffix for app names; set it to run two copies of the suite at once. |
+
+Without the first two the live tests skip. The suite's Worker cases create apps named `alchemy-live-*`, and every app a case creates — including the Durable Object fixture's engine-generated name — is deleted in a `finally` path; a full run is about five builds against the team's hourly quota.

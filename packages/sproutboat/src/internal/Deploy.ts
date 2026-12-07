@@ -244,6 +244,7 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
   const findMissingSources = yield* Sproutboat.findMissingSources;
   const putSource = yield* Sproutboat.putSource;
   const getBuild = yield* Sproutboat.getBuild;
+  const cancelBuild = yield* Sproutboat.cancelBuild;
 
   const modules = yield* Effect.forEach(input.modules, (module) =>
     sha256(module.bytes).pipe(Effect.map((digest) => ({ ...module, sha256: digest }))),
@@ -279,13 +280,18 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
     Effect.timeoutOrElse({
       duration: input.buildTimeout ?? "15 minutes",
       orElse: () =>
-        Effect.fail(
-          new DeployTimeout({
+        Effect.gen(function* () {
+          // A build that outlived the deploy keeps spending the team's builds
+          // and can land a generation after Alchemy reported a failure.
+          yield* cancelBuild({ id: started.id }).pipe(Effect.ignore);
+          return yield* new DeployTimeout({
             project: input.project,
             message: `build ${started.id} of ${input.project} did not finish in time`,
-          }),
-        ),
+          });
+        }),
     }),
+    // Ctrl-C or an engine shutdown: stop the build rather than leave it running.
+    Effect.onInterrupt(() => cancelBuild({ id: started.id }).pipe(Effect.ignore)),
   );
   if (build.state !== "ready") {
     return yield* new BuildFailed({
