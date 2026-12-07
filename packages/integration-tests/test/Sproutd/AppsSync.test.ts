@@ -455,7 +455,12 @@ it.live.skipIf(!box)(
         const cleared = yield* sync({ apps: [], removeMissing: true });
         expect(cleared.removed).toEqual(["sync-api"]);
         yield* ssh.exec(`test -z "$(find '${appsDir}' -mindepth 1 -maxdepth 1)"`);
-        yield* ssh.exec(`test -z "$(ls -1A '${releasesDir}')"`);
+        // Only the sync lock and the box's naming key stay (no release, staging folder or marker).
+        const left = yield* ssh.exec(`ls -1A '${releasesDir}'`);
+        expect(left.stdout.trim().split("\n").filter(Boolean).sort()).toEqual([
+          ".lock",
+          ".name-key",
+        ]);
         expect(log).not.toContain(secretA);
         expect(log).not.toContain(secretB);
       });
