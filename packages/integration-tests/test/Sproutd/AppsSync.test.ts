@@ -1,0 +1,412 @@
+/**
+ * Hot deploys (plan 2.3) against a real `sproutd serve` on a Linux box:
+ * releases outside the watched folder, an atomic symlink swap, `secrets.env`,
+ * reload over the operator socket, and a probe of `GET /apps` — two apps, a
+ * no-op second sync, 20 deploys under load, a removed app and a secret
+ * changed without a new module.
+ *
+ * The box is a boat VM: it needs sshd on `127.0.0.1:22` with a test key, a
+ * `sproutd` user (the one `Sproutd.Install` makes), `sudo` and `curl`, and a
+ * built `sproutd` (the newest generation, or `native-host` from a build)
+ * whose `--runtime` directory holds the stand-in module of
+ * `sproutd/test/sproutd-serve-smoke.ts` (a module whose text is the app's
+ * answer, plus `/env?name=`), so a deploy is visible in what the app says and
+ * every check is about the front door, not the runtime.
+ *
+ * The test is off unless `SPROUTD_APPS_SYNC_BOX=1`; it reads the box's paths
+ * from the environment (see `config` below) and never prints a secret.
+ */
+import * as NodeChildProcess from "node:child_process";
+import * as http from "node:http";
+import { openSshClient } from "@alchemy.run/hetzner";
+import type { SshClient } from "@alchemy.run/hetzner";
+import { syncApps } from "@alchemy.run/sproutd/internal/AppsSync";
+import { expect, it } from "@alchemy.run/test";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
+
+/** What the box fixture needs: files, paths, a process spawner, and the randomness `openSshClient` writes its key with. */
+const services = Layer.merge(NodeServices.layer, SecureRandom.layerWebCrypto);
+
+/** The box's paths, as the VM's setup script exports them. */
+const box = process.env.SPROUTD_APPS_SYNC_BOX === "1";
+const config = {
+  /** The private key that logs into the box as `user`. */
+  keyPath: process.env.SPROUTD_APPS_SYNC_KEY ?? "",
+  /** The `sproutd` binary (or a link to `native-host`) on the box. */
+  sproutd: process.env.SPROUTD_APPS_SYNC_SPROUTD ?? "",
+  /** The runtime directory: `module-a.so` is the stand-in module. */
+  runtimeDir: process.env.SPROUTD_APPS_SYNC_RUNTIME ?? "",
+  /** The user `sproutd serve` runs as; the test reaches it with `sudo`. */
+  runAs: process.env.SPROUTD_APPS_SYNC_RUNAS ?? "sproutd",
+  /** The SSH user. */
+  user: process.env.SPROUTD_APPS_SYNC_USER ?? "root",
+  /** The daemon's listen address. */
+  listen: process.env.SPROUTD_APPS_SYNC_LISTEN ?? "127.0.0.1:18787",
+};
+
+const missingConfig = () =>
+  Object.entries(config)
+    .filter(([, value]) => value === "")
+    .map(([key]) => key);
+
+/** `name.test` routes, and a per-app `dev.port` the way the pool writes one (Q3, slice D3). */
+const wranglerOf = (name: string, port: number) =>
+  `${JSON.stringify(
+    {
+      name,
+      routes: [`${name}.test/*`],
+      dev: { port },
+    },
+    null,
+    2,
+  )}\n`;
+
+/** A request to the box's daemon with a chosen `Host` header: `curl --resolve` does the same. */
+const get = (port: number, host: string, path: string) =>
+  Effect.callback<{ status: number; body: string }>((resume, signal) => {
+    let done = false;
+    const finish = (status: number, body: string) => {
+      if (done) return;
+      done = true;
+      resume(Effect.succeed({ status, body }));
+    };
+    const request = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path,
+        headers: { Host: `${host}:${port}` },
+        agent: false,
+        timeout: 10_000,
+      },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8");
+        response.on("data", (chunk: string) => (body += chunk));
+        response.on("end", () => finish(response.statusCode ?? 0, body));
+      },
+    );
+    signal.addEventListener("abort", () => request.destroy());
+    request.on("timeout", () => {
+      request.destroy();
+      finish(0, "timeout");
+    });
+    request.on("error", (error) => finish(0, String(error.message)));
+    request.end();
+  });
+
+/** The app ids `GET /apps` reports, read the way the sync reads them: on the box, over the operator socket. */
+const appIds = (ssh: SshClient, stateDir: string) =>
+  Effect.gen(function* () {
+    const script = [
+      "curl",
+      "-fsS",
+      "--max-time",
+      "30",
+      `--unix-socket "$(cat ${stateDir}/admin.path)"`,
+      `-H "Authorization: Bearer $(cat ${stateDir}/admin.token)"`,
+      "http://sproutd/apps",
+    ].join(" ");
+    const result = yield* ssh.exec(`sudo -u sproutd sh -c '${script}'`);
+    const rows: unknown = JSON.parse(result.stdout);
+    if (!Array.isArray(rows)) throw new Error("GET /apps did not answer with a JSON array");
+    return rows.map((row) => (row as { id: string }).id);
+  });
+
+it.live.skipIf(!box)(
+  "hot-deploys two apps, then a change, a secret and a removal",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const missing = missingConfig();
+      if (missing.length > 0) {
+        return yield* Effect.die(`SPROUTD_APPS_SYNC_BOX is set but ${missing.join(", ")} is not`);
+      }
+      const port = Number(config.listen.slice(config.listen.lastIndexOf(":") + 1));
+
+      // The local app folders the sync uploads, and the box's folders for
+      // this run. Everything lives under one scratch directory, so a failed
+      // run leaves nothing behind after the VM is deleted.
+      const scratch = yield* fs.makeTempDirectory({ prefix: "sproutd-apps-sync-" });
+      const src = path.join(scratch, "src");
+      const stateDir = path.join(scratch, "state");
+      const appsDir = path.join(scratch, "apps");
+      const releasesDir = path.join(scratch, "releases");
+      yield* fs.makeDirectory(src, { recursive: true });
+
+      const ssh = yield* openSshClient({
+        host: "127.0.0.1",
+        user: config.user,
+        privateKey: yield* fs.readFileString(config.keyPath),
+      });
+      // The daemon runs as the install's user and owns its state; the
+      // scratch directory is root's, so it has to be traversable.
+      yield* ssh.exec(
+        `chmod 0755 '${scratch}' && mkdir -p '${stateDir}' '${appsDir}' '${releasesDir}' && ` +
+          `sudo -n chown '${config.runAs}' '${stateDir}'`,
+      );
+
+      const serveArgs = [
+        "serve",
+        appsDir,
+        "--runtime",
+        config.runtimeDir,
+        "--state",
+        stateDir,
+        "--listen",
+        config.listen,
+        "--shutdown-delay-ms",
+        "0",
+        "--remove-grace-ms",
+        "1000",
+        "--rescan-ms",
+        "500",
+      ];
+      let log = "";
+      const child = NodeChildProcess.spawn(
+        "sudo",
+        ["-n", "-u", config.runAs, config.sproutd, ...serveArgs],
+        {
+          stdio: "pipe",
+          env: process.env,
+        },
+      );
+      child.stdout.on("data", (chunk: Buffer) => (log += chunk.toString()));
+      child.stderr.on("data", (chunk: Buffer) => (log += chunk.toString()));
+      const stopServe = Effect.sync(() => {
+        if (child.exitCode !== null) return;
+        child.kill("SIGTERM");
+      });
+
+      const run = Effect.gen(function* () {
+        // A server that exits on its own (a missing user, a bad path) fails the test with its log.
+        const up = yield* Effect.sync(() => log.includes("admin API")).pipe(
+          Effect.repeat({
+            schedule: Schedule.spaced(Duration.millis(100)),
+            until: (ready) => ready || child.exitCode !== null,
+            times: 300,
+          }),
+        );
+        if (!up) return yield* Effect.die(`sproutd serve did not start: ${log.slice(0, 800)}`);
+
+        const writeApp = (name: string, text: string, devPort: number) =>
+          Effect.gen(function* () {
+            const dir = path.join(src, name);
+            yield* fs.makeDirectory(dir, { recursive: true });
+            yield* fs.writeFileString(path.join(dir, "module.so"), `${text}\n`);
+            yield* fs.writeFileString(path.join(dir, "wrangler.jsonc"), wranglerOf(name, devPort));
+            yield* fs.writeFileString(path.join(dir, "build.json"), '{"schema":1}\n');
+          });
+        const appOf = (name: string, devPort: number, secret?: string) => ({
+          name,
+          dir: path.join(src, name),
+          secrets:
+            secret === undefined
+              ? ({} as Record<string, Redacted.Redacted<string>>)
+              : { SECRET: Redacted.make(secret) },
+        });
+        const sync = (options: {
+          apps: ReadonlyArray<{
+            name: string;
+            dir: string;
+            secrets: Record<string, Redacted.Redacted<string>>;
+          }>;
+          removeMissing?: boolean;
+        }) =>
+          syncApps({
+            ssh,
+            appsDir,
+            releasesDir,
+            apps: options.apps,
+            removeMissing: options.removeMissing ?? false,
+            host: "127.0.0.1",
+            stateDir,
+            timeoutMs: 60_000,
+          });
+
+        // ---- 1. the first sync: both apps, one secret ----
+        const secretA = "s3cr3t-value-a1";
+        const secretB = "s3cr3t-value-b2";
+        yield* writeApp("sync-api", "sync-api v1", 21001);
+        yield* writeApp("sync-web", "sync-web v1", 21002);
+        const first = yield* sync({
+          apps: [appOf("sync-api", 21001, secretA), appOf("sync-web", 21002)],
+        });
+        expect(first.deployed).toEqual(["sync-api", "sync-web"]);
+        expect(first.unchanged).toEqual([]);
+        expect(first.removed).toEqual([]);
+        expect((yield* get(port, "sync-api.test", "/")).body).toBe("sync-api v1");
+        expect((yield* get(port, "sync-web.test", "/")).body).toBe("sync-web v1");
+        expect((yield* get(port, "sync-api.test", "/env?name=SECRET")).body).toBe(secretA);
+        expect((yield* get(port, "sync-web.test", "/env?name=SECRET")).body).toBe("(unset)");
+        // Nothing is staged in the watched folder: every entry there is a symlink.
+        yield* ssh.exec(
+          `test -z "$(find '${appsDir}' -mindepth 1 -maxdepth 1 ! -type l)" || ` +
+            `{ echo "a non-symlink is in the watched folder"; find '${appsDir}' -mindepth 1 -maxdepth 1; exit 1; }`,
+        );
+        const modes = yield* ssh.exec(
+          `stat -c '%a %n' '${appsDir}/sync-api/secrets.env' '${appsDir}/sync-api/module.so'`,
+        );
+        expect(modes.stdout).toContain("600 ");
+        expect(modes.stdout).toContain("644 ");
+
+        // ---- 2. a second sync with no change uploads nothing ----
+        const releasesBefore = (yield* ssh.exec(`ls -1A '${releasesDir}'`)).stdout;
+        const second = yield* sync({
+          apps: [appOf("sync-api", 21001, secretA), appOf("sync-web", 21002)],
+        });
+        expect(second.deployed).toEqual([]);
+        expect(second.unchanged).toEqual(["sync-api", "sync-web"]);
+        const releasesAfter = (yield* ssh.exec(`ls -1A '${releasesDir}'`)).stdout;
+        expect(releasesAfter.trim().split("\n").filter(Boolean).sort()).toEqual(
+          releasesBefore.trim().split("\n").filter(Boolean).sort(),
+        );
+
+        // ---- 3. 20 deploys of one app under load ----
+        // The load is a bun loop in its own process (as the plan's test does):
+        // it answers with what it counted when asked to stop.
+        const versions = Array.from({ length: 21 }, (_, i) => `sync-api v${i + 1}`);
+        const loadOut = path.join(scratch, "load.json");
+        const loadCode = [
+          'const http = require("node:http");',
+          'const fs = require("node:fs");',
+          `const port = ${port};`,
+          `const host = ${JSON.stringify("sync-api.test")};`,
+          `const out = ${JSON.stringify(loadOut)};`,
+          "let ok = 0, failed = 0;",
+          "function once() {",
+          "  return new Promise((done) => {",
+          '    const req = http.request({ host: "127.0.0.1", port, path: "/", headers: { Host: host + ":" + port }, agent: false, timeout: 5000 }, (res) => {',
+          '      let body = "";',
+          '      res.on("data", (chunk) => (body += chunk));',
+          '      res.on("end", () => done(res.statusCode === 200 && body.startsWith("sync-api v")));',
+          "    });",
+          '    req.on("timeout", () => { req.destroy(); done(false); });',
+          '    req.on("error", () => done(false));',
+          "    req.end();",
+          "  });",
+          "}",
+          'process.on("SIGTERM", () => { fs.writeFileSync(out, JSON.stringify({ ok, failed })); process.exit(0); });',
+          "(async () => { for (;;) { if (await once()) ok++; else failed++; } })();",
+        ].join("\n");
+        const load = NodeChildProcess.spawn(process.execPath, ["-e", loadCode], {
+          stdio: "ignore",
+        });
+        const stopLoad = Effect.sync(() => {
+          if (load.exitCode === null) load.kill("SIGTERM");
+        });
+        yield* Effect.forEach(
+          versions.slice(1),
+          (version) =>
+            Effect.gen(function* () {
+              yield* writeApp("sync-api", version, 21001);
+              const result = yield* sync({
+                apps: [appOf("sync-api", 21001, secretA), appOf("sync-web", 21002)],
+              });
+              expect(result.deployed).toEqual(["sync-api"]);
+              // `GET /apps` never lists one name twice while the version swaps.
+              const ids = yield* appIds(ssh, stateDir);
+              expect(new Set(ids).size).toBe(ids.length);
+              expect([...ids].sort()).toEqual(["sync-api", "sync-web"]);
+            }),
+          { concurrency: 1 },
+        ).pipe(Effect.ensuring(stopLoad));
+        const counts = yield* fs.readFileString(loadOut).pipe(
+          Effect.map((text) => JSON.parse(text) as { ok: number; failed: number }),
+          Effect.retry({ times: 50, schedule: Schedule.spaced(Duration.millis(100)) }),
+        );
+        expect(counts.failed).toBe(0);
+        expect(counts.ok).toBeGreaterThan(100);
+        expect(log).not.toContain("already routed to");
+        expect(log).not.toContain("address already in use");
+        expect(log).not.toContain("EADDRINUSE");
+
+        // ---- 4. a secret change is live with no new module ----
+        const secretsOnly = yield* sync({
+          apps: [appOf("sync-api", 21001, secretB), appOf("sync-web", 21002)],
+        });
+        expect(secretsOnly.deployed).toEqual(["sync-api"]);
+        expect(secretsOnly.unchanged).toEqual(["sync-web"]);
+        expect((yield* get(port, "sync-api.test", "/env?name=SECRET")).body).toBe(secretB);
+        // The module did not change: the same app, the same version.
+        expect((yield* get(port, "sync-api.test", "/")).body).toBe(versions.at(-1));
+
+        // ---- 5. a removed app is unhosted, its data kept ----
+        const removed = yield* sync({
+          apps: [appOf("sync-api", 21001, secretA)],
+          removeMissing: true,
+        });
+        expect(removed.removed).toEqual(["sync-web"]);
+        yield* ssh.exec(`test ! -e '${appsDir}/sync-web'`);
+        yield* ssh.exec(
+          `test -z "$(ls -1A '${releasesDir}' | grep -E '^sync-web-[0-9a-f]{16}$' || true)"`,
+        );
+        expect((yield* get(port, "sync-web.test", "/")).status).toBe(404);
+        expect(yield* appIds(ssh, stateDir)).not.toContain("sync-web");
+
+        // ---- 6. nothing left, and no secret in any log ----
+        const cleared = yield* sync({ apps: [], removeMissing: true });
+        expect(cleared.removed).toEqual(["sync-api"]);
+        yield* ssh.exec(`test -z "$(find '${appsDir}' -mindepth 1 -maxdepth 1)"`);
+        yield* ssh.exec(`test -z "$(ls -1A '${releasesDir}')"`);
+        expect(log).not.toContain(secretA);
+        expect(log).not.toContain(secretB);
+      });
+
+      yield* run.pipe(
+        Effect.ensuring(stopServe),
+        Effect.ensuring(Effect.sleep(Duration.millis(500))),
+        Effect.ensuring(stopServe),
+        Effect.ensuring(fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)),
+      );
+    }).pipe(Effect.provide(services)),
+  { tags: ["local", "provider:sproutd"], timeout: 600_000 },
+);
+
+// The path that needs no box: what the sync refuses before it touches one.
+it.effect(
+  "refuses a secret with a newline before it reaches the box",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectory({ prefix: "sproutd-apps-sync-unit-" });
+      yield* fs.writeFileString(path.join(dir, "module.so"), "hello\n");
+      yield* fs.writeFileString(path.join(dir, "wrangler.jsonc"), wranglerOf("unit", 21003));
+      const result = yield* syncApps({
+        ssh: {
+          exec: () => Effect.die("the box must not be touched"),
+          scp: () => Effect.die("the box must not be touched"),
+        },
+        appsDir: "/srv/sproutd/apps",
+        releasesDir: "/srv/sproutd/releases",
+        apps: [
+          {
+            name: "unit",
+            dir,
+            secrets: { SECRET: Redacted.make("two\nlines") },
+          },
+        ],
+        removeMissing: false,
+      }).pipe(
+        Effect.result,
+        Effect.ensuring(fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore)),
+      );
+      expect(result._tag).toBe("Failure");
+      if (result._tag === "Failure") {
+        expect(result.failure._tag).toBe("Sproutd.AppsSyncFailed");
+        expect(result.failure.step).toBe("secrets");
+        expect(result.failure.message).not.toContain("two");
+      }
+    }).pipe(Effect.provide(services)),
+  { tags: ["unit", "provider:sproutd"], timeout: 30_000 },
+);
