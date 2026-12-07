@@ -41,7 +41,7 @@ live(
 
         const deployed = yield* Api.getApp({ project: worker.workerName });
         expect(deployed.spec?.bindings?.map((b) => b.kind)).toContain("do");
-      }).pipe(Effect.ensuring(stack.destroy().pipe(Effect.ignore)));
+      }).pipe(Effect.ensuring(stack.destroy().pipe(Effect.orDie)));
 
       // Delete returns once the app is gone (the `finally` path deleted it).
       const gone = yield* Api.getApp({ project: project! }).pipe(Effect.flip);
