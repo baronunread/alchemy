@@ -28,6 +28,10 @@ export interface HostOptions extends SproutdPoolSettings {
  * a proxy in front) yourself. SSH is on port 22. It is one box, and
  * sproutd's open mode runs code you trust: it is not a sandbox.
  *
+ * Give one box one pool: the pool owns the box's one sproutd and every app
+ * in the folder it watches, so a second stack or stage on the same box
+ * would remove the first one's apps, and destroying either removes sproutd.
+ *
  * A pool on a box you have needs the release's checksum until it is pinned
  * in this package, and the kit's when it compiles with an unreleased one.
  *

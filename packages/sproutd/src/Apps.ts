@@ -91,8 +91,11 @@ export interface Apps extends Resource<
  * `wrangler.jsonc`, compiles it with the compile kit (on the deploy
  * machine, or on the box with `compile: "box"`), and syncs the apps over
  * SSH: a changed app is swapped in between requests, with no restart, and
- * a Worker that is gone is removed. Deleting it removes every app it
- * deployed; sproutd keeps their data.
+ * a Worker that is gone is removed. Deleting it removes the apps; sproutd
+ * keeps their data.
+ *
+ * It owns every app in the folder sproutd watches, not only the ones it
+ * deployed: give one box one pool.
  *
  * A sproutd pool Layer (`SproutdHetzner.Server`, `SproutdSsh.Host`)
  * declares it: use one of those rather than this resource.
