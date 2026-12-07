@@ -29,6 +29,13 @@ export const APPS_DIR = "/srv/sproutd/apps";
 /** Where each app's release folder lives, outside the watched folder. */
 export const RELEASES_DIR = "/srv/sproutd/releases";
 
+/**
+ * Which pool claims the box: `<stack>/<stage>/<install id>`, root's. One box
+ * hosts one pool (each owns every app in the watched folder and the one
+ * unit), so an install or a sync for another pool is refused.
+ */
+export const OWNER_FILE = `${INSTALL_DIR}/.owner`;
+
 /** The apps' state, private to the `sproutd` user. */
 export const DATA_DIR = "/var/lib/sproutd";
 
@@ -146,15 +153,13 @@ const hardening = (ports: ReadonlyArray<number>): string[] => {
 };
 
 /**
- * Whether the unit sets `MemoryDenyWriteExecute=yes`. Off until a compiled app
- * is shown to run under it: with the real 2026-12-07 runtime the daemon starts,
- * answers `/ready` and keeps its operator socket in `/var/lib/sproutd` under
- * every other line of {@link hardening} and under this one too, but no app
- * module built for that runtime was at hand to prove a request is served.
- * sproutd itself maps no writable-and-executable memory (no `PROT_EXEC` in its
- * source); turn it on once an app request passes under it.
+ * Whether the unit sets `MemoryDenyWriteExecute=yes`. On: sproutd maps no
+ * writable-and-executable memory (no `PROT_EXEC` in its source), and apps
+ * the compile kit built (shared objects loaded with `dlopen`, mapped
+ * read-execute) are served under it (plan 146 A6, and the A11 fixes run on a
+ * boat VM). A compile on the box (`compile: "box"`) runs outside the unit.
  */
-const MEMORY_DENY_WRITE_EXECUTE = false;
+const MEMORY_DENY_WRITE_EXECUTE = true;
 
 /**
  * The text of `/etc/systemd/system/sproutd.service`: sproutd as the `sproutd`
@@ -289,6 +294,8 @@ export interface InstallScriptOptions {
   readonly sudo: boolean;
   /** How long to wait for `/ready` before giving up, in seconds. */
   readonly readyTimeoutSeconds?: number;
+  /** The pool claiming the box, written to {@link OWNER_FILE}; a box another pool claims is refused. */
+  readonly owner: string;
 }
 
 /** The last release that answered `/ready`, and the unit and probe it answered with. */
@@ -325,6 +332,12 @@ export const installScript = (options: InstallScriptOptions): string => {
     `${root}touch ${LOCK}`,
     `exec 9< ${LOCK}`,
     `if ! flock -w 300 9; then echo "another install of sproutd is running on this box" >&2; exit 1; fi`,
+    "",
+    "# one pool per box: claim an unclaimed box, refuse one another pool claims",
+    `owner=${quote(options.owner)}`,
+    `seen="$(cat ${OWNER_FILE} 2>/dev/null || true)"`,
+    `if [ -n "$seen" ] && [ "$seen" != "$owner" ]; then echo "owner_conflict=$seen" >&2; echo "the box is claimed by sproutd pool '$seen'" >&2; exit 1; fi`,
+    `if [ "$seen" != "$owner" ]; then printf '%s\\n' "$owner" | ${root}tee ${OWNER_FILE}.new >/dev/null; ${root}mv -f ${OWNER_FILE}.new ${OWNER_FILE}; fi`,
     "",
     `V=${quote(release)}`,
     `tarball=${quote(options.tarball)}`,
@@ -468,10 +481,21 @@ export const installScript = (options: InstallScriptOptions): string => {
 export const deleteScript = (input: {
   readonly retainData: boolean;
   readonly sudo: boolean;
+  /**
+   * The pool deleting; a box another pool claims is left as it is and
+   * reported as `foreign=<owner>`. Unset, the claim is not checked.
+   */
+  readonly owner?: string | undefined;
 }): string => {
   const root = as(input.sudo);
   return [
     "set -eu",
+    ...(input.owner === undefined
+      ? []
+      : [
+          `seen="$(cat ${OWNER_FILE} 2>/dev/null || true)"`,
+          `if [ -n "$seen" ] && [ "$seen" != ${quote(input.owner)} ]; then printf 'foreign=%s\\n' "$seen"; exit 0; fi`,
+        ]),
     // Stop by name even when the unit file is gone: systemd still has the unit
     // loaded, and a service left running would keep its (now deleted) binary.
     `${root}systemctl stop ${UNIT_NAME} >/dev/null 2>&1 || true`,

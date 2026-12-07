@@ -242,6 +242,21 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
     expect(warnings[0]).toContain("forwards none");
   });
 
+  it("warns that an external Worker's D1 migrations are never applied", async () => {
+    const d1: WorkerBinding = {
+      type: "d1",
+      name: "DB",
+      database: "app-db",
+      migrations: { dir: "./migrations" },
+    };
+    const external = await configOf(worker({ external: true, bindings: [d1] }));
+    expect(external.warnings).toHaveLength(1);
+    expect(external.warnings[0]).toContain("'DB'");
+    expect(external.warnings[0]).toContain("never applied");
+    const generated = await configOf(worker({ bindings: [d1] }));
+    expect(generated.warnings).toStrictEqual([]);
+  });
+
   it("maps a rate limit binding", async () => {
     const { config } = await configOf(
       worker({
