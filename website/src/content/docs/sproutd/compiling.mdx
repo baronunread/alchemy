@@ -3,9 +3,11 @@ title: Compiling
 description: How the compile kit turns a Worker's bundle into the native module sproutd runs, where it runs, and what it writes.
 ---
 
-sproutd runs code you trust. It is not a sandbox: every app runs as your user, and it can read the rest of the box.
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets.
 
 sproutd doesn't interpret JavaScript. Each app is compiled before it is deployed, into a native module called `module.so`, and sproutd loads that module. The compiler is the compile kit.
+
+A release is a **runtime generation**: the sproutd binary of one version, plus the headers and link inputs its compiler targets. A module built for one generation does not load in another, which is why an upgrade recompiles every app.
 
 ## The kit
 
@@ -25,12 +27,12 @@ export const Default = SproutdHetzner.Server("Default", { compile: "box" });
 
 `compile: "box"` installs the kit on the server and compiles there instead. Use it when the kit doesn't run on the deploy machine, or when that machine is too small for the memory a compile takes.
 
-The kit runs on Linux x64 and arm64, and on macOS with an Apple-silicon or an Intel chip. Anywhere else, the pool says so and suggests `compile: "box"`.
+The kit is built for Linux x64 and for macOS on Apple silicon or Intel, and a compile there writes the module the Linux box loads. Any other host is refused at deploy, with `compile: "box"` suggested.
 
 ## What a compile costs
 
-- Compiling one app takes a few seconds, and up to about a minute for a large Effect Worker.
-- It takes up to about 1.2 GB of memory while it runs, so the pool starts only as many compiles at once as your free memory allows.
+- A small Worker compiles in a few seconds. An Effect Worker takes about 40 seconds or more.
+- An Effect Worker's compile peaks at about 2.2 to 2.9 GiB of memory. The pool compiles one app at a time because of it, so a box with many Workers waits through them in turn.
 - An unchanged Worker is not compiled again: the pool caches a compiled app by its bundle, its `wrangler.jsonc` and the kit version.
 
 ## The cache
@@ -52,10 +54,10 @@ The pool copies the folder to `/srv/sproutd/releases/<Worker>-<hash>/` and point
 A kit exits with a code and a reason for an app it cannot compile, and the pool fails the deploy with those reasons, before anything is copied to the box. What is refused today:
 
 - `eval` and `new Function`: native code has no interpreter.
-- Dynamic `import()` with a name that isn't a literal.
+- Dynamic `import()` with a name that isn't a literal, in a released sproutd. sproutd's main branch accepts it, so whether it is refused depends on the release your pool names.
 - WebAssembly.
-- `nodejs_compat` beyond a subset: `node:path`, `node:url`, `node:querystring` and a few more, but not `cloudflare:node`.
+- `nodejs_compat` beyond the Node surface its compatibility date allows. There is no flag to set: the date decides which `node:` modules exist, and `cloudflare:node` is not one of them.
 
-The [sproutd compatibility table](https://github.com/sproutboat/sproutd/blob/main/COMPATIBILITY.md) has the full list.
+The compatibility table in the sproutd repository has the full list.
 
 Next: [Differences from workerd](/sproutd/differences-from-workerd).

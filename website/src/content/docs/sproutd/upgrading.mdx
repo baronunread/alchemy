@@ -3,7 +3,7 @@ title: Upgrading
 description: How a sproutd pool moves to a new sproutd release — the recompile it forces on every app, the restart, the rollback and what happens to app data.
 ---
 
-sproutd runs code you trust. It is not a sandbox: every app runs as your user, and it can read the rest of the box.
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets.
 
 sproutd's versions are dates: `2026.12.22` is the release of 22 December 2026. A pool names the release its box runs with `version`:
 
@@ -13,28 +13,30 @@ import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
 export const Default = SproutdHetzner.Server("Default", { version: "2026.12.22" });
 ```
 
-Change it, deploy, and the pool replaces the release on the box.
+Change it, deploy, and the pool replaces the release on the box. The package does not pin a release yet, so the dates on this page are examples.
 
 ## Every app is compiled again
 
-A compiled app is tied to the runtime generation it was built against, so a new release needs new modules for every app. The pool compiles all of them with the new generation's kit first, and only then changes what the box runs: the box keeps serving the old version until every app is ready.
+A compiled app is tied to the runtime generation it was built against: one release's runtime can load only modules built for it, so a new release needs new modules for every app.
 
-That is the cost of a bump. Compiling one app takes up to about a minute, so a box with many Workers spends minutes on the compile.
+The pool installs the new release and restarts the service on it, then compiles every app with the new generation's kit and copies each one in. The apps are down while they compile, because the new binary cannot load the old modules. With one compile at a time, expect about 40 seconds or more per Effect Worker.
+
+That is the cost of a bump: a box with many Workers spends minutes with its apps down.
 
 The compile cache is keyed by kit version too, so the first deploy after a bump compiles everything once even if nothing else changed.
 
 ## The switch
 
-When the apps are compiled, the pool:
+The pool:
 
 - downloads the new release on the box and checks its SHA-256;
 - unpacks it to `/opt/sproutd/<version>/`, keeping the previous one;
 - points `/opt/sproutd/current` at it;
 - restarts the `sproutd` service once, and waits until it answers on `/ready`.
 
-The restart stops the apps for the moment it takes: sproutd goes on accepting for its shutdown delay, finishes the requests it holds, and then exits. Put a proxy in front of the box if a short outage is not acceptable.
+The restart stops the apps, and they stay down until their new modules are compiled and copied in: the new binary cannot load modules built for the previous generation. Before it exits, sproutd goes on accepting for its shutdown delay and finishes the requests it holds. Put a proxy in front of the box if an outage of that length is not acceptable.
 
-Then the apps are copied in as usual, and sproutd swaps each one between requests.
+Then the apps are copied in, and sproutd swaps each one between requests.
 
 ## What stays
 
@@ -50,7 +52,7 @@ Name the previous version again and deploy:
 export const Default = SproutdHetzner.Server("Default", { version: "2026.12.15" });
 ```
 
-Apps are compiled for that generation too, which costs the same minutes as the upgrade did. Data written under the newer release stays on the box.
+Apps are compiled for that generation too, and are down for it, as in an upgrade. Data written under the newer release stays on the box.
 
 ## A version the pool doesn't know
 

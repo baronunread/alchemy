@@ -7,7 +7,7 @@ import PackageManagers from "../../../components/PackageManagers.astro";
 
 export const pkgs = `alchemy@latest @alchemy.run/sproutd@latest @alchemy.run/workerd@latest effect`;
 
-sproutd runs code you trust. It is not a sandbox: every app runs as your user, and it can read the rest of the box. Serve only code you trust.
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets. Serve only code you trust.
 
 sproutd has no account and no API. It runs on a box you name, so setting up means installing the provider and getting that box ready.
 
@@ -15,9 +15,9 @@ sproutd has no account and no API. It runs on a box you name, so setting up mean
 
 - [Node.js](https://nodejs.org) 24.11.1+ or [Bun](https://bun.sh) on the machine you deploy from
 - A Linux x86-64 server, which is either a [Hetzner Cloud](/hetzner/setup) account or a box you can reach over SSH
-- Docker, only for the local Docker pool
+- Docker, only for the local Docker pool, which is coming and not needed yet
 
-The server needs `systemd`, and the SSH user must be `root` or have passwordless `sudo`: the pool creates a system user and a service for sproutd.
+The server needs `systemd`, `curl`, `sha256sum` and `tar`, and outbound HTTPS to `github.com` to download the release. The install checks the platform, systemd and the tools before it writes anything, and names what is missing. The SSH user must be `root` or have passwordless `sudo`, because the pool creates a system user and a service for sproutd.
 
 ## Install
 
@@ -63,7 +63,7 @@ The first deploy takes a few minutes, and a Worker compiles again only when its 
 - it downloads the sproutd release, checks its SHA-256, and starts it as the `sproutd` service;
 - it downloads the compile kit to `.alchemy/sproutd/kit-<version>/` on your machine, compiles each Worker there, and copies the compiled app to the box.
 
-The Worker's `url` is `http://<address>:<port>`, in plain HTTP. Put a proxy in front of it for TLS, as [Servers](/sproutd/servers#where-callers-reach-a-worker) shows.
+The Worker's `url` is printed as `http://<address>:<port>`, in plain HTTP. That per-app port is planned but not served yet: until it lands, reach the app on sproutd's port 8787 by its hostname, which is its name under `.localhost` unless its configuration sets `routes`. Put a proxy in front of the box for TLS, as [Servers](/sproutd/servers#where-callers-reach-a-worker) shows.
 
 `alchemy destroy` removes the install from the box. On a Server the pool created, it deletes the Server too.
 
