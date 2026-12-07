@@ -79,7 +79,11 @@ export interface WranglerConfig {
     Readonly<{ binding: string; dataset: string }>
   >;
   readonly ratelimits?: ReadonlyArray<
-    Readonly<{ name: string; namespace_id: string; simple: Readonly<{ limit: number; period: number }> }>
+    Readonly<{
+      name: string;
+      namespace_id: string;
+      simple: Readonly<{ limit: number; period: number }>;
+    }>
   >;
   readonly [field: string]: unknown;
 }
@@ -124,9 +128,7 @@ const queueConsumerOf = (consumer: WorkerDescription["queueConsumers"][number]) 
   ...(consumer.deadLetterQueue === undefined
     ? {}
     : { dead_letter_queue: consumer.deadLetterQueue }),
-  ...(consumer.maxConcurrency === undefined
-    ? {}
-    : { max_concurrency: consumer.maxConcurrency }),
+  ...(consumer.maxConcurrency === undefined ? {} : { max_concurrency: consumer.maxConcurrency }),
 });
 
 /**
@@ -366,9 +368,7 @@ export const toWrangler = (
                 // A compile starts fresh: sproutd creates a class on first use
                 // and keeps no migration history to tag after.
                 tag: "v1",
-                ...(newSqliteClasses.length === 0
-                  ? {}
-                  : { new_sqlite_classes: newSqliteClasses }),
+                ...(newSqliteClasses.length === 0 ? {} : { new_sqlite_classes: newSqliteClasses }),
                 ...(newClasses.length === 0 ? {} : { new_classes: newClasses }),
               },
             ],
@@ -405,9 +405,7 @@ export const toWrangler = (
       ...(ratelimits.length === 0 ? {} : { ratelimits }),
       // The names only: the build declares them as the app's environment, and
       // `serve` fills them from `secrets.env` on the box.
-      ...(secretNames.length === 0
-        ? {}
-        : { secrets: { required: [...secretNames].sort() } }),
+      ...(secretNames.length === 0 ? {} : { secrets: { required: [...secretNames].sort() } }),
     };
 
     return { config, secretNames, experimental, warnings };
@@ -443,17 +441,17 @@ export const checkPool = (
   workers: ReadonlyArray<WorkerDescription>,
 ): Effect.Effect<void, SproutdRefusal> =>
   Effect.gen(function* () {
-    const seen = new Map<
-      string,
-      { type: string; dataName: string; workers: Set<string> }
-    >();
+    const seen = new Map<string, { type: string; dataName: string; workers: Set<string> }>();
     for (const worker of workers) {
       for (const binding of worker.bindings) {
         const data = dataOf(binding);
         if (data === undefined) continue;
         const key = `${data.type}:${data.name}`;
-        const entry =
-          seen.get(key) ?? { type: data.type, dataName: data.name, workers: new Set<string>() };
+        const entry = seen.get(key) ?? {
+          type: data.type,
+          dataName: data.name,
+          workers: new Set<string>(),
+        };
         entry.workers.add(worker.id);
         seen.set(key, entry);
       }
@@ -483,13 +481,13 @@ export const checkPool = (
         ...worker.bindings.flatMap((binding) =>
           binding.type === "queue" ? ([[binding.queue, "producers"]] as const) : [],
         ),
-        ...worker.queueConsumers.map(
-          (consumer) => [consumer.queue, "consumers"] as const,
-        ),
+        ...worker.queueConsumers.map((consumer) => [consumer.queue, "consumers"] as const),
       ];
       for (const [queue, side] of sides) {
-        const entry =
-          queues.get(queue) ?? { producers: new Set<string>(), consumers: new Set<string>() };
+        const entry = queues.get(queue) ?? {
+          producers: new Set<string>(),
+          consumers: new Set<string>(),
+        };
         entry[side].add(worker.id);
         queues.set(queue, entry);
       }
