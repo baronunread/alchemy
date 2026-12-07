@@ -175,6 +175,9 @@
       "path": "./packages/workerd/tsconfig.json"
     },
     {
+      "path": "./packages/sproutd/tsconfig.json"
+    },
+    {
       "path": "./packages/e2b/tsconfig.json"
     },
     {

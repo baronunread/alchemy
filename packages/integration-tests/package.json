@@ -44,6 +44,7 @@
     "@alchemy.run/railway": "workspace:*",
     "@alchemy.run/redis": "workspace:*",
     "@alchemy.run/rivet": "workspace:*",
+    "@alchemy.run/sproutd": "workspace:*",
     "@alchemy.run/sql": "workspace:*",
     "@alchemy.run/stripe": "workspace:*",
     "@alchemy.run/test": "workspace:*",

@@ -1,0 +1,100 @@
+{
+  "name": "@alchemy.run/sproutd",
+  "version": "2.0.0-beta.88",
+  "description": "Workers and Durable Objects on sproutd, a native Workers runtime that hosts many Workers on one server, for Alchemy.",
+  "keywords": [
+    "alchemy",
+    "durable-objects",
+    "effect",
+    "infrastructure-as-code",
+    "sproutd",
+    "workers"
+  ],
+  "homepage": "https://alchemy.run",
+  "bugs": {
+    "url": "https://github.com/alchemy-run/alchemy/issues"
+  },
+  "license": "Apache-2.0",
+  "author": "Sam Goodwin <sam@alchemy.run>",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alchemy-run/alchemy.git",
+    "directory": "packages/sproutd"
+  },
+  "files": [
+    "lib",
+    "src"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./Docker": "./src/Docker/index.ts",
+    "./Hetzner": "./src/Hetzner/index.ts",
+    "./Ssh": "./src/Ssh/index.ts",
+    "./*": "./src/*.ts",
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./lib/index.d.ts",
+        "bun": "./src/index.ts",
+        "worker": "./src/index.ts",
+        "default": "./lib/index.js"
+      },
+      "./Docker": {
+        "types": "./lib/Docker/index.d.ts",
+        "bun": "./src/Docker/index.ts",
+        "worker": "./src/Docker/index.ts",
+        "default": "./lib/Docker/index.js"
+      },
+      "./Hetzner": {
+        "types": "./lib/Hetzner/index.d.ts",
+        "bun": "./src/Hetzner/index.ts",
+        "worker": "./src/Hetzner/index.ts",
+        "default": "./lib/Hetzner/index.js"
+      },
+      "./Ssh": {
+        "types": "./lib/Ssh/index.d.ts",
+        "bun": "./src/Ssh/index.ts",
+        "worker": "./src/Ssh/index.ts",
+        "default": "./lib/Ssh/index.js"
+      },
+      "./internal/*": null,
+      "./*": {
+        "types": "./lib/*.d.ts",
+        "bun": "./src/*.ts",
+        "worker": "./src/*.ts",
+        "default": "./lib/*.js"
+      },
+      "./package.json": "./package.json"
+    }
+  },
+  "scripts": {
+    "build": "pnpm -r --filter \"{.}...\" run build:package",
+    "build:package": "node scripts/build.ts"
+  },
+  "dependencies": {
+    "@alchemy.run/cloudflare-runtime": "workspace:*",
+    "@alchemy.run/hetzner": "workspace:*",
+    "@alchemy.run/workerd": "workspace:*"
+  },
+  "devDependencies": {
+    "@alchemy.run/docker": "workspace:*",
+    "@types/bun": "catalog:",
+    "alchemy": "workspace:*",
+    "effect": "catalog:",
+    "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "@alchemy.run/docker": "workspace:*",
+    "alchemy": "workspace:*",
+    "effect": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@alchemy.run/docker": {
+      "optional": true
+    }
+  }
+}
