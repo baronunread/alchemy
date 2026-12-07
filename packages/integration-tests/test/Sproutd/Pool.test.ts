@@ -1,0 +1,212 @@
+import * as NodeChildProcess from "node:child_process";
+import * as Sproutd from "@alchemy.run/sproutd";
+import {
+  admits,
+  firewallRules,
+  portOutsideFirewall,
+  WORKER_PORTS,
+} from "@alchemy.run/sproutd/internal/Firewall";
+import { PORT_BASE, PORT_RANGE } from "@alchemy.run/sproutd/internal/Naming";
+/**
+ * The sproutd pool Layers (`SproutdHetzner.Server`, `SproutdSsh.Host`).
+ *
+ * The unit cases check what the pool decides without a box: the Firewall it
+ * puts in front of a Hetzner Server, the ports it accepts, the install it
+ * declares, and the options it refuses.
+ *
+ * The box case deploys the fixture stack (`fixtures/pool`: the rooms
+ * example's Effect Worker and Durable Object, and a plain Worker) to a real
+ * Linux box over SSH, checks the apps answer, redeploys a change, and
+ * destroys the stack. It is off unless `SPROUTD_POOL_KEY` names the private
+ * key of the box's SSH user; the box is described by the environment
+ * `fixtures/pool/box.ts` reads (`SPROUTD_POOL_HOST`, `_USER`, `_VERSION`,
+ * `_RELEASE`, `_RELEASE_SHA256`, `_KIT`, `_KIT_SHA256`). The suite runs on
+ * the box itself (a boat VM): until sproutd listens on each Worker's own
+ * port, the apps are reached on sproutd's hostname listener as
+ * `<name>.localhost`.
+ */
+import { installProps, refuseUnsupported } from "@alchemy.run/sproutd/internal/PoolHost";
+import { describe, expect } from "@alchemy.run/test";
+import * as Test from "@alchemy.run/test/Alchemy";
+import * as Workerd from "@alchemy.run/workerd";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+
+const TAGS = ["unit", "provider:sproutd"] as const;
+
+const { test } = Test.make({
+  providers: Layer.mergeAll(Workerd.providers(), Sproutd.providers()),
+});
+
+describe("sproutd pool Firewall", () => {
+  test(
+    "opens SSH, the Workers' port range and the hostname listener, and nothing else",
+    Effect.gen(function* () {
+      const rules = firewallRules({});
+      expect(rules.map((rule) => rule.port)).toEqual([
+        "22",
+        `${PORT_BASE}-${PORT_BASE + PORT_RANGE - 1}`,
+        "8787",
+      ]);
+      expect(rules.every((rule) => rule.direction === "in" && rule.protocol === "tcp")).toBe(true);
+      // Every port the pool can give a Worker is admitted.
+      expect(admits(rules, WORKER_PORTS.first)).toBe(true);
+      expect(admits(rules, WORKER_PORTS.last)).toBe(true);
+      // Ports the workerd pool opens and this one does not.
+      for (const port of [80, 443, 8080, 9000, PORT_BASE - 1, PORT_BASE + PORT_RANGE]) {
+        expect(admits(rules, port)).toBe(false);
+      }
+      // Far under Hetzner's 50 rules per Firewall.
+      expect(rules.length).toBeLessThan(50);
+    }),
+    { tags: TAGS },
+  );
+
+  test(
+    "limits SSH to sshFrom when it is given",
+    Effect.gen(function* () {
+      const rules = firewallRules({ sshFrom: ["198.51.100.7/32"] });
+      expect(rules[0]!.sourceIps).toEqual(["198.51.100.7/32"]);
+      expect(admits(rules, 22)).toBe(false);
+      // An empty list is not "nobody": SSH is how the pool deploys.
+      expect(firewallRules({ sshFrom: [] })[0]!.sourceIps).toEqual(["0.0.0.0/0", "::/0"]);
+    }),
+    { tags: TAGS },
+  );
+
+  test(
+    "refuses a Worker port outside the range the Firewall opens",
+    Effect.gen(function* () {
+      expect(portOutsideFirewall(WORKER_PORTS.first)).toBeUndefined();
+      expect(portOutsideFirewall(WORKER_PORTS.last)).toBeUndefined();
+      expect(portOutsideFirewall(8080)).toContain(`${WORKER_PORTS.first}-${WORKER_PORTS.last}`);
+    }),
+    { tags: TAGS },
+  );
+});
+
+describe("sproutd pool settings", () => {
+  test(
+    "declare the install from the pool's settings",
+    Effect.gen(function* () {
+      expect(installProps({}, { user: "root" })).toEqual({
+        user: "root",
+        version: "2026.12.22",
+      });
+      expect(
+        installProps(
+          {
+            version: "2026.12.30",
+            memoryMb: 128,
+            reapMs: 5000,
+            stopTimeout: 3,
+            retainData: false,
+            release: { source: "http://127.0.0.1:9/sproutd.tar.gz", checksum: "ab" },
+          },
+          { user: "deploy" },
+        ),
+      ).toEqual({
+        user: "deploy",
+        version: "2026.12.30",
+        source: "http://127.0.0.1:9/sproutd.tar.gz",
+        checksum: "ab",
+        limits: { memoryMb: 128, cpuMs: undefined, wallMs: undefined, reapMs: 5000 },
+        shutdownDelayMs: 3000,
+        retainData: false,
+      });
+    }),
+    { tags: TAGS },
+  );
+
+  test(
+    "refuse more than one box and TLS",
+    Effect.gen(function* () {
+      const replicas = yield* Effect.exit(refuseUnsupported("Default", { replicas: 3 }));
+      expect(Exit.isFailure(replicas)).toBe(true);
+      expect(JSON.stringify(replicas)).toContain("Sproutd.PoolOptionRefused");
+      const tls = yield* Effect.exit(refuseUnsupported("Default", { tls: {} }));
+      expect(JSON.stringify(tls)).toContain("tls");
+      expect(
+        Exit.isSuccess(yield* Effect.exit(refuseUnsupported("Default", { replicas: 1 }))),
+      ).toBe(true);
+    }),
+    { tags: TAGS },
+  );
+});
+
+// --- The box: a real deploy over SSH ------------------------------------------
+
+const BOX = process.env.SPROUTD_POOL_KEY !== undefined;
+const FIXTURE = `${import.meta.dirname}/fixtures/pool/stack.ts`;
+const INTEGRATION = `${import.meta.dirname}/../..`;
+
+/** Run the alchemy CLI on the fixture stack, as a user would. */
+const alchemy = (command: "deploy" | "destroy", env: Record<string, string> = {}) =>
+  Effect.sync(() =>
+    NodeChildProcess.spawnSync(
+      "pnpm",
+      ["exec", "alchemy", command, FIXTURE, "--stage", "pool", "--yes"],
+      { cwd: INTEGRATION, env: { ...process.env, CI: "1", ...env }, encoding: "utf8" },
+    ),
+  );
+
+/** `curl` an app on sproutd's hostname listener on this box. */
+const curl = (name: string, path: string, args: string[] = []) =>
+  Effect.sync(
+    () =>
+      NodeChildProcess.spawnSync(
+        "curl",
+        [
+          "-s",
+          "-o",
+          "-",
+          "-w",
+          "\n%{http_code}",
+          "-H",
+          `host: ${name}.localhost`,
+          ...args,
+          `http://127.0.0.1:8787${path}`,
+        ],
+        { encoding: "utf8" },
+      ).stdout,
+  );
+
+describe.sequential("sproutd pool on a box over SSH", () => {
+  test.skipIf(!BOX)(
+    "deploys the rooms example and a plain Worker, redeploys, and destroys",
+    Effect.gen(function* () {
+      const first = yield* alchemy("deploy");
+      expect(first.status, first.stderr.slice(-2000)).toBe(0);
+
+      const hello = yield* curl("hello", "/");
+      expect(hello).toBe("hello from sproutd\n\n200");
+      const posted = yield* curl("api", "/rooms/a6?author=pool", [
+        "-X",
+        "POST",
+        "--data-binary",
+        "hi",
+      ]);
+      const history = yield* curl("api", "/rooms/a6");
+      expect(history.endsWith("\n200"), `${posted} / ${history}`).toBe(true);
+      expect(history).toContain('"text":"hi"');
+
+      // A change to one Worker redeploys it while the other keeps serving.
+      const second = yield* alchemy("deploy", { SPROUTD_POOL_GREETING: "hej" });
+      expect(second.status, second.stderr.slice(-2000)).toBe(0);
+      expect(yield* curl("hello", "/")).toBe("hej from sproutd\n\n200");
+      expect(yield* curl("api", "/rooms/a6")).toContain('"text":"hi"');
+
+      const gone = yield* alchemy("destroy");
+      expect(gone.status, gone.stderr.slice(-2000)).toBe(0);
+      const after = NodeChildProcess.spawnSync(
+        "sh",
+        ["-c", "systemctl is-active sproutd; ls /opt/sproutd /srv/sproutd 2>&1; true"],
+        { encoding: "utf8" },
+      ).stdout;
+      expect(after).not.toMatch(/^active/m);
+      expect(after).toContain("No such file");
+    }),
+    { tags: ["local", "provider:sproutd"], timeout: 1_200_000 },
+  );
+});

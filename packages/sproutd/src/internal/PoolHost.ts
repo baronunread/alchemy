@@ -4,9 +4,10 @@
  * knows its Workers, bundle, compile and ship them (plan 2). A host only
  * declares the box and how to reach it.
  *
- * This is the skeleton: `locate`, the refusals, the runtime stub and the
- * `registerPool` path for Effect Workers are in place; `host`, which
- * wires Install, Compile and AppsSync, is a stub.
+ * `host` places a Worker, binds where it is onto it, and declares what
+ * serves it: the Workers of the pool are collected on a `Workerd.Pool`,
+ * checked against what sproutd runs, then `Sproutd.Install` puts sproutd
+ * on the box and `Sproutd.Apps` compiles and hot-deploys every Worker.
  *
  * Keep every heavy import (`@alchemy.run/hetzner`, the bundler, the kit)
  * behind the deploy-time branch and load it with a dynamic `import()`:
@@ -16,7 +17,8 @@
  * @internal
  */
 import type { Worker, WorkerdRuntimeContext } from "@alchemy.run/workerd";
-import { PoolHost } from "@alchemy.run/workerd";
+import { Pool, PoolHost } from "@alchemy.run/workerd";
+import type { WorkerDescription } from "@alchemy.run/workerd";
 import { WorkerTypeId } from "@alchemy.run/workerd/WorkerRuntime";
 import type { Input } from "alchemy/Input";
 import * as Output from "alchemy/Output";
@@ -26,10 +28,19 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
+import { Apps, type KitSource } from "../Apps.ts";
+import { Install, type InstallProps } from "../Install.ts";
 import type { Providers } from "../Providers.ts";
 import { PoolOptionRefused } from "./Errors.ts";
 import { portOf, stackDnsLabel } from "./Naming.ts";
-import { notImplemented } from "./Stub.ts";
+import { checkPool, toWrangler } from "./Wrangler.ts";
+
+/**
+ * The sproutd release a pool installs when it names none. Its checksum is
+ * pinned in `SPROUTD_CHECKSUMS` once it is released; until then a pool
+ * passes `release.checksum`.
+ */
+export const DEFAULT_SPROUTD_VERSION = "2026.12.22";
 
 /** The settings every sproutd pool takes, whatever hosts its box. */
 export interface SproutdPoolSettings {
@@ -64,6 +75,23 @@ export interface SproutdPoolSettings {
    * @default "local"
    */
   compile?: "local" | "box";
+  /**
+   * Where the sproutd release comes from, when it is not the GitHub release
+   * of `version`: an unreleased build, or a mirror the box can reach.
+   */
+  release?: {
+    /** A URL of the release tarball the box downloads. */
+    source?: string;
+    /** The tarball's SHA-256. Defaults to the one pinned for `version`. */
+    checksum?: string;
+  };
+  /** Where the compile kit comes from, when it is not the release's. */
+  kit?: KitSource;
+  /**
+   * Keep the apps' data on the box when the pool is destroyed.
+   * @default true
+   */
+  retainData?: boolean;
   /** Refused: a sproutd pool is one box. Leave it out or give `1`. */
   replicas?: number;
   /** Refused: sproutd has no TLS. Put a proxy or a load balancer in front. */
@@ -104,6 +132,48 @@ export const refuseUnsupported = (id: string, settings: SproutdPoolSettings) =>
   });
 
 /**
+ * Check the Workers of a pool against what sproutd runs, and resolve to
+ * whether `sproutd serve` needs `--experimental` for them. A refusal is a
+ * defect that names the Worker and the binding: the deploy stops before
+ * sproutd is installed or any app is touched.
+ */
+export const checkWorkers = (workers: ReadonlyArray<WorkerDescription>) =>
+  Effect.gen(function* () {
+    yield* checkPool(workers);
+    let experimental = false;
+    for (const worker of workers) {
+      const output = yield* toWrangler(worker, { port: worker.port, mainPath: "./index.js" });
+      experimental ||= output.experimental;
+    }
+    return experimental;
+  }).pipe(Effect.orDie);
+
+/** The `Sproutd.Install` a pool declares for its box, from its settings. */
+export const installProps = (
+  settings: SproutdPoolSettings,
+  box: { readonly user: string },
+): Omit<InstallProps, "host" | "privateKey" | "experimental"> => {
+  const limits = {
+    memoryMb: settings.memoryMb,
+    cpuMs: settings.cpuMs,
+    wallMs: settings.wallMs,
+    reapMs: settings.reapMs,
+  };
+  const anyLimit = Object.values(limits).some((value) => value !== undefined);
+  return {
+    user: box.user,
+    version: settings.version ?? DEFAULT_SPROUTD_VERSION,
+    ...(settings.release?.checksum === undefined ? {} : { checksum: settings.release.checksum }),
+    ...(settings.release?.source === undefined ? {} : { source: settings.release.source }),
+    ...(anyLimit ? { limits } : {}),
+    ...(settings.stopTimeout === undefined
+      ? {}
+      : { shutdownDelayMs: Math.round(settings.stopTimeout * 1000) }),
+    ...(settings.retainData === undefined ? {} : { retainData: settings.retainData }),
+  };
+};
+
+/**
  * A sproutd pool Layer: `box` declares the box the Workers run on, and how to
  * reach it, before any Worker is placed.
  */
@@ -113,6 +183,8 @@ export const makeSproutdPool = <Req = never>(options: {
   readonly settings: SproutdPoolSettings;
   /** Declares the box (a Server and its Firewall, or nothing for one you have) and returns how to reach it. */
   readonly box: (name: string) => Effect.Effect<SproutdBox, never, Req>;
+  /** Why a Worker's port cannot be served on this box, or `undefined` when it can. */
+  readonly checkPort?: (port: number) => string | undefined;
 }): Layer.Layer<PoolHost, never, Stack | Providers | Req> =>
   Layer.effect(
     PoolHost,
@@ -140,26 +212,57 @@ export const makeSproutdPool = <Req = never>(options: {
       ) {
         const workerName = props.name ?? (yield* stackDnsLabel(logicalId));
         const port = props.port ?? (yield* portOf(workerName));
+        const refused = options.checkPort?.(port);
+        if (refused !== undefined) {
+          return yield* Effect.die(
+            new PoolOptionRefused({
+              pool: options.id,
+              option: "port",
+              message: `Worker '${logicalId}' of ${options.label} '${options.id}': ${refused}`,
+            }),
+          );
+        }
         const box = yield* options.box(name);
         const url = Output.interpolate`http://${box.host}:${port}` as unknown as Input<string>;
         return { socket: { name: workerName, port }, box, url };
       });
 
-      /** Place `worker` on the box, bind where it is onto it, and ship it. */
+      /** Place `worker` on the box, bind where it is onto it, and declare what serves it. */
       const deploy = (worker: Worker): Effect.Effect<void> =>
         Effect.gen(function* () {
-          const { socket, url } = yield* locate(
+          const { socket, url, box } = yield* locate(
             worker.LogicalId,
             (worker.Props ?? {}) as { name?: string; port?: number },
           );
           yield* worker.bind`Pool`({
             placement: { pool: name, name: socket.name, port: socket.port, url: url as string },
           });
-          // A6 fills this in: declare Install, bundle (`internal/Bundle.ts`),
-          // write the wrangler file (`Wrangler.ts`), compile (`Kit.ts`, `Compile.ts`)
-          // and sync (`AppsSync.ts`) once the pool knows every Worker.
-          return yield* Effect.die(notImplemented("SproutdPool.host"));
-        }).pipe(Effect.provide(context), Effect.orDie);
+          // The Workers of the pool, collected from every Worker given it.
+          const pool = yield* Pool(options.id, { name });
+          yield* pool.bind`${worker.LogicalId}`({ workers: [worker.description] });
+          // Checked before the install: a Worker sproutd cannot run stops the
+          // deploy before anything is written to the box.
+          const experimental = pool.workers.pipe(Output.mapEffect(checkWorkers));
+          const install = yield* Install(`${options.id}Install`, {
+            ...installProps(options.settings, box),
+            host: box.host as unknown as string,
+            privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
+            experimental: experimental as unknown as boolean,
+          });
+          yield* Apps(`${options.id}Apps`, {
+            host: box.host as unknown as string,
+            user: box.user,
+            privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
+            version: options.settings.version ?? DEFAULT_SPROUTD_VERSION,
+            appsDir: install.appsDir,
+            pool: name,
+            ...(options.settings.compile === undefined
+              ? {}
+              : { compile: options.settings.compile }),
+            ...(options.settings.kit === undefined ? {} : { kit: options.settings.kit }),
+            workers: pool.workers as unknown as WorkerDescription[],
+          });
+        }).pipe(Effect.provide(context), Effect.orDie) as Effect.Effect<void>;
 
       // The generic `Self` is the runtime whose Construction phase is running.
       // When it is a Worker, the pool was provided to that Worker's own Effect:

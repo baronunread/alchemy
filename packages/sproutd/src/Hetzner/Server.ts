@@ -5,6 +5,7 @@ import type { Stack } from "alchemy/Stack";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as Redacted from "effect/Redacted";
+import { firewallRules, portOutsideFirewall } from "../internal/Firewall.ts";
 import { makeSproutdPool, type SproutdPoolSettings } from "../internal/PoolHost.ts";
 import type { Providers } from "../Providers.ts";
 
@@ -23,7 +24,9 @@ export interface ServerOptions extends SproutdPoolSettings {
   /** Limits who may reach SSH. */
   firewall?: {
     /**
-     * CIDR ranges allowed to reach SSH. Without it SSH is open to the world.
+     * CIDR ranges allowed to reach SSH, such as the deploy machine's address
+     * as `"198.51.100.7/32"`. Without it SSH is open to the world, since the
+     * pool cannot know where every later deploy runs from.
      * @default ["0.0.0.0/0", "::/0"]
      */
     sshFrom?: string[];
@@ -37,7 +40,19 @@ export interface ServerOptions extends SproutdPoolSettings {
  * failover. sproutd's open mode runs code you trust and is not a sandbox.
  *
  * Each Worker listens on a port of its own, open on the Server's public
- * address in plain HTTP, and its `url` names the Server.
+ * address in plain HTTP, and its `url` names the Server. The Server's
+ * Firewall opens SSH, the range the pool picks Workers' ports from
+ * (20000-39999) and sproutd's hostname listener (8787), and
+ * nothing else: narrower than the workerd pool, which opens every port but
+ * its cluster port. Put a load balancer in front for TLS.
+ *
+ * ### Limiting SSH to the deploy machine
+ * **Example:** SSH only from one address
+ * ```typescript
+ * export const Default = SproutdHetzner.Server("Default", {
+ *   firewall: { sshFrom: ["198.51.100.7/32"] },
+ * });
+ * ```
  *
  * ### Running Workers on Hetzner
  * **Example:** One Server for every Worker of the Stack
@@ -60,19 +75,13 @@ export const Server = (
     label: "SproutdHetzner.Server",
     id,
     settings: options,
+    // The Firewall is declared before the pool knows its Workers, so it opens
+    // the range the pool picks ports from: a port outside it is refused.
+    checkPort: portOutsideFirewall,
     box: () =>
       Effect.gen(function* () {
-        // Only SSH is open for now: the Workers' ports are added once the pool knows them.
         const firewall = yield* Hetzner.Firewall(`${id}Firewall`, {
-          rules: [
-            {
-              description: "SSH, which deploys sproutd and the apps",
-              direction: "in" as const,
-              protocol: "tcp" as const,
-              port: "22",
-              sourceIps: options.firewall?.sshFrom ?? ["0.0.0.0/0", "::/0"],
-            },
-          ],
+          rules: firewallRules({ sshFrom: options.firewall?.sshFrom }),
         });
         const server = yield* Hetzner.Server(`${id}Box`, {
           serverType: options.serverType ?? "cx23",
