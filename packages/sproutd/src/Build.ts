@@ -50,6 +50,12 @@ export interface BuildAttributes {
   version: string;
   /** A hash of every app's inputs, the version and where they were compiled. */
   hash: string;
+  /**
+   * The box's SSH host key a `compile: "box"` held to, `"<type> <base64>"`:
+   * pinned for every later compile there. Unset for a compile on the deploy
+   * machine.
+   */
+  hostKey?: string | undefined;
 }
 
 /** The resource type of {@link Build}. */
@@ -117,7 +123,7 @@ export const BuildProvider = () =>
       >();
       const stackOf = { name: stack.name, stage: stack.stage };
 
-      const reconcile = Effect.fn(function* ({ news }: ReconcileInput) {
+      const reconcile = Effect.fn(function* ({ news, output }: ReconcileInput) {
         if (!VERSION.test(news.version)) {
           return yield* new InstallFailed({
             host: news.host ?? "localhost",
@@ -143,9 +149,11 @@ export const BuildProvider = () =>
             privateKey: Redacted.isRedacted(news.privateKey)
               ? Redacted.value(news.privateKey)
               : String(news.privateKey as unknown),
-            hostKey: news.hostKey,
+            // An explicit key wins; otherwise the one recorded on the first compile.
+            hostKey: news.hostKey ?? output?.hostKey,
           }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(localFailure("open SSH")(error))));
           yield* Effect.ensuring(compileAll({ input: news, root, built, hash, ssh, host }), ssh.close);
+          return { version: news.version, hash, hostKey: ssh.hostKey } satisfies BuildAttributes;
         } else {
           yield* compileAll({ input: news, root, built, hash, host });
         }
