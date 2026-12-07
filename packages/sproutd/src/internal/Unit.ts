@@ -353,7 +353,7 @@ export const installScript = (options: InstallScriptOptions): string => {
     `  ${root}mkdir -p "$tmp"`,
     `  ${root}tar --no-same-owner -xzf "$tarball" -C "$tmp"`,
     `  if [ ! -x "$tmp/sproutd" ]; then`,
-    `    inner="$(find "$tmp" -mindepth 1 -maxdepth 2 -type f -name sproutd | head -n 1)"`,
+    `    inner="$(find "$tmp" -mindepth 1 -maxdepth 2 \\( -type f -o -type l \\) -name sproutd | head -n 1)"`,
     `    if [ -n "$inner" ]; then ${root}cp -a "$(dirname "$inner")/." "$tmp/"; fi`,
     `  fi`,
     `  if [ ! -f "$tmp/sproutd" ]; then`,
