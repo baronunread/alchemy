@@ -328,7 +328,7 @@ const reconcileBox = Effect.fn(function* (input: {
  * ```
  *
  * @resource
- * @product sproutd
+ * @product Install
  */
 export const Install = Resource<Install>("Sproutd.Install");
 
