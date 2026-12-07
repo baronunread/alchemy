@@ -110,18 +110,14 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
   it("maps a Durable Object namespace of this Worker, SQLite as a migration", async () => {
     const { config } = await configOf(
       worker({
-        bindings: [
-          { type: "durable_object_namespace", name: "ROOMS", className: "Room" },
-        ],
+        bindings: [{ type: "durable_object_namespace", name: "ROOMS", className: "Room" }],
         durableObjects: [{ className: "Room", sqlite: true }],
       }),
     );
     expect(config.durable_objects).toStrictEqual({
       bindings: [{ name: "ROOMS", class_name: "Room" }],
     });
-    expect(config.migrations).toStrictEqual([
-      { tag: "v1", new_sqlite_classes: ["Room"] },
-    ]);
+    expect(config.migrations).toStrictEqual([{ tag: "v1", new_sqlite_classes: ["Room"] }]);
   });
 
   it("puts a class whose storage is not SQLite in new_classes", async () => {
@@ -202,9 +198,7 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
   it("refuses a service binding with a named entrypoint", async () => {
     const error = await refusalOf(
       worker({
-        bindings: [
-          { type: "service", name: "PEER", service: "peer", entrypoint: "Api" },
-        ],
+        bindings: [{ type: "service", name: "PEER", service: "peer", entrypoint: "Api" }],
       }),
     );
     expect(error._tag).toBe("Sproutd.BindingRefused");
@@ -363,40 +357,22 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
   });
 
   it("refuses an assets binding with no assets directory", async () => {
-    const error = await refusalOf(
-      worker({ bindings: [{ type: "assets", name: "ASSETS" }] }),
-    );
+    const error = await refusalOf(worker({ bindings: [{ type: "assets", name: "ASSETS" }] }));
     expect(error._tag).toBe("Sproutd.BindingRefused");
     expect((error as { binding: string }).binding).toBe("ASSETS");
     expect(error.message).toContain("`assets`");
   });
 
-  const refusedFeatures: ReadonlyArray<
-    readonly [string, string, Partial<WorkerDescription>]
-  > = [
-    [
-      "a named deployment",
-      "deployment",
-      { deployment: true },
-    ],
-    [
-      "a tail consumer",
-      "tail_consumers",
-      { tails: ["tailer"] },
-    ],
-    [
-      "a streaming tail consumer",
-      "streaming_tail_consumers",
-      { streamingTails: ["tailer"] },
-    ],
+  const refusedFeatures: ReadonlyArray<readonly [string, string, Partial<WorkerDescription>]> = [
+    ["a named deployment", "deployment", { deployment: true }],
+    ["a tail consumer", "tail_consumers", { tails: ["tailer"] }],
+    ["a streaming tail consumer", "streaming_tail_consumers", { streamingTails: ["tailer"] }],
     ["an outbound Worker", "outbound", { outbound: "proxy" }],
     [
       "a Workflow",
       "workflows",
       {
-        workflows: [
-          { name: "orders", className: "Orders" },
-        ],
+        workflows: [{ name: "orders", className: "Orders" }],
       },
     ],
   ];
@@ -433,15 +409,8 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
     );
   });
 
-  const sharedData: ReadonlyArray<
-    readonly [string, string, WorkerBinding, WorkerBinding]
-  > = [
-    [
-      "a KV namespace",
-      "kv_namespace",
-      kv("SESSIONS", "sessions"),
-      kv("SESSIONS", "sessions"),
-    ],
+  const sharedData: ReadonlyArray<readonly [string, string, WorkerBinding, WorkerBinding]> = [
+    ["a KV namespace", "kv_namespace", kv("SESSIONS", "sessions"), kv("SESSIONS", "sessions")],
     [
       "a D1 database",
       "d1",
@@ -464,10 +433,7 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
       ]);
       expect(error._tag).toBe("Sproutd.SharedDataRefused");
       expect((error as { type: string }).type).toBe(type);
-      expect((error as { workers: ReadonlyArray<string> }).workers).toStrictEqual([
-        "Admin",
-        "Api",
-      ]);
+      expect((error as { workers: ReadonlyArray<string> }).workers).toStrictEqual(["Admin", "Api"]);
       expect(error.message).toContain("'Admin'");
       expect(error.message).toContain("'Api'");
       expect(error.message).toContain("service binding");

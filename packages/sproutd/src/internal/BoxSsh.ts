@@ -28,6 +28,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { HostKeyMismatch } from "./Errors.ts";
@@ -132,6 +133,19 @@ const isHostKeyFailure = (stderr: string) =>
   /Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|host key for .* has changed|No [A-Za-z0-9-]+ host key is known/i.test(
     stderr,
   );
+
+/**
+ * Whether `ssh`'s stderr says the box did not answer yet: a Server a host just
+ * created reports itself running before its sshd accepts connections.
+ */
+const isNotAnsweringYet = (stderr: string) =>
+  /Connection timed out|Operation timed out|Connection refused|Connection reset|No route to host|kex_exchange_identification|Connection closed by remote host/i.test(
+    stderr,
+  );
+
+/** How long first contact keeps trying a box that does not answer yet: 8 more tries, 5 s apart. */
+const FIRST_CONTACT_RETRY = Schedule.spaced("5 seconds");
+const FIRST_CONTACT_RETRIES = 8;
 
 /**
  * Open an SSH session against `host`: the key is written to a 0600 temp file,
@@ -337,7 +351,17 @@ export const openBoxSsh = Effect.fn(
       });
 
     // First contact: check the pinned key, or record the one the box presents.
-    const hello = yield* run("exit 0", { timeoutMs: 60_000 }).pipe(Effect.result);
+    // A box that does not answer yet (a Server just created, still booting) is
+    // tried again for a while; a host key that does not match never is.
+    const hello = yield* run("exit 0", { timeoutMs: 60_000 }).pipe(
+      Effect.retry({
+        while: (error) =>
+          !isHostKeyFailure(error.stderr ?? "") && isNotAnsweringYet(error.stderr ?? ""),
+        schedule: FIRST_CONTACT_RETRY,
+        times: FIRST_CONTACT_RETRIES,
+      }),
+      Effect.result,
+    );
     if (hello._tag === "Failure") {
       const error = hello.failure;
       yield* close;

@@ -17,10 +17,12 @@ A pool on one Hetzner Cloud Server:
 import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
 
 export const Default = SproutdHetzner.Server("Default", {
-  serverType: "cx23",
+  serverType: "cpx22",
   location: "nbg1",
 });
 ```
+
+The Server runs `ubuntu-24.04`. `cx23` is the default type because it is the cheapest x86 one, but the cheapest types are often sold out; `cpx22` is the cheapest type usually in stock. [Servers](/sproutd/servers) has the details.
 
 A Worker is given the pool in its Effect, exactly as it is given a workerd pool: `Effect.provide(Default)`, in the same file. Nothing in the Worker changes. [Workers](/workerd/workers#give-it-a-pool) shows the shape.
 

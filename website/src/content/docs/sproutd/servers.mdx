@@ -15,12 +15,14 @@ A sproutd pool is one box. Every Worker of the Stack runs on it, and its data is
 import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
 
 export const Default = SproutdHetzner.Server("Default", {
-  serverType: "cx23",
+  serverType: "cpx22",
   location: "nbg1",
 });
 ```
 
 The Server runs `ubuntu-24.04`, on `cx23` in `nbg1` unless you name another. `cax` types are arm64, which sproutd does not run on yet.
+
+`cx23` is the cheapest x86 type, and Hetzner sells capacity per type and location: the cheapest types sell out, and `cx23` is often not orderable in `nbg1`, `fsn1` or `hel1`. So the example names `cpx22`, the cheapest type that is usually in stock, and a copy of it deploys. If the type you name is out of stock, the deploy fails with `Hetzner.ServerTypeUnavailable`, naming the type and the location; it does not switch to a pricier type for you. Check the type's `locations` for one that is `available`, then name that type or another location.
 
 The Firewall opens SSH, the range the pool picks Worker ports from (TCP 20000 to 39999), and the port sproutd listens on (TCP 8787), all from anywhere. A Worker's port is `20000 + hash(name) mod 20000`, and the pool refuses two Workers whose ports clash at plan time. Limit who reaches SSH:
 
