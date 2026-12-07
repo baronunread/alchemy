@@ -62,13 +62,29 @@ export class CrossWorkerObjectRefused extends Data.TaggedError("Sproutd.CrossWor
   readonly message: string;
 }> {}
 
+/**
+ * A queue bound by two Workers of one pool. sproutd keeps every queue
+ * private to its app, so a producer in one Worker and a consumer in another
+ * would send messages that are never delivered.
+ */
+export class CrossWorkerQueueRefused extends Data.TaggedError("Sproutd.CrossWorkerQueueRefused")<{
+  /** The queue's name. */
+  readonly queue: string;
+  /** The logical ids of the Workers that send to it. */
+  readonly producers: ReadonlyArray<string>;
+  /** The logical ids of the Workers that consume it. */
+  readonly consumers: ReadonlyArray<string>;
+  readonly message: string;
+}> {}
+
 /** Every typed refusal the pool raises while it plans. */
 export type SproutdRefusal =
   | PoolOptionRefused
   | BindingRefused
   | WorkerFeatureRefused
   | SharedDataRefused
-  | CrossWorkerObjectRefused;
+  | CrossWorkerObjectRefused
+  | CrossWorkerQueueRefused;
 
 /** The box is not one sproutd installs on: not Linux, not x86-64, or without systemd. */
 export class UnsupportedBox extends Data.TaggedError("Sproutd.UnsupportedBox")<{
