@@ -1314,6 +1314,13 @@ Better Auth as an Effect service on Workers and Lambda: a tutorial, sign-in prov
 - [Migrations](https://alchemy.run/better-auth/guides/migrations) — Apply Better Auth schema changes at deploy, or manage the schema yourself.
 - [Upgrading from 1.6 to 1.7.5 or newer](https://alchemy.run/better-auth/upgrades/from-1-6-to-1-7) — Upgrade Better Auth directly from 1.6, preserve existing users, and update your schema and application APIs.
 
+## Sproutboat
+
+Deploy Cloudflare.Worker to Sproutboat Cloud with a team API key.
+
+- [Sproutboat](https://alchemy.run/sproutboat) — Deploy Alchemy Workers to Sproutboat Cloud with the same code and bindings you use for Cloudflare.
+- [Setup](https://alchemy.run/sproutboat/setup) — Connect alchemy to Sproutboat Cloud — team API key and profiles.
+
 ## Axiom
 
 Observability as Stack resources — datasets, monitors, notifiers. The exporter-Layer pattern is documented in Concepts → Observability.
@@ -1542,4 +1549,4 @@ A domain-driven design framework: model commands, events, aggregates, views, pro
 
 Service-level API reference, generated from JSDoc on the source `.ts` files via `bun scripts/generate-api-reference.ts`. Each page groups resources and capabilities by service, with a heading per resource and examples extracted from source JSDoc.
 
-The service-level pages are indexed in [llms-full.txt](https://alchemy.run/llms-full.txt), which repeats this entire file plus one link per service. Warning: it is large (~325 KB) — only fetch it when you need to locate a specific resource's reference page.
+The service-level pages are indexed in [llms-full.txt](https://alchemy.run/llms-full.txt), which repeats this entire file plus one link per service. Warning: it is large (~348 KB) — only fetch it when you need to locate a specific resource's reference page.
