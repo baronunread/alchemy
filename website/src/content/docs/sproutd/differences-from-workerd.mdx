@@ -1,0 +1,80 @@
+---
+title: Differences from workerd
+description: What a Worker and a Durable Object find different on a sproutd pool than on a workerd pool — the bindings that map, the ones that are refused, and what the one box changes.
+---
+
+sproutd's open mode runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets. A sproutd pool is also not a workerd pool: it is one box, with no bucket and no second instance, and each app's data stays on that box's disk.
+
+## The same Worker and the same object
+
+Your Worker and Durable Object files don't change. They still import `@alchemy.run/workerd`, and the pool is given to them in the same `Effect.provide`. Only the pool and the providers change:
+
+```diff lang="typescript" title="src/cluster.ts"
+-// before: a workerd pool on the local Docker swarm, three instances sharing a bucket
+-import * as WorkerdDocker from "@alchemy.run/workerd/Docker";
+-import * as Layer from "effect/Layer";
+-export const Bucket = WorkerdDocker.VersityBucket("State");
+-export const Default = WorkerdDocker.SwarmPool("Default", { replicas: 3 }).pipe(Layer.provide(Bucket));
++// after: one sproutd pool, one box, no bucket
++import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
++export const Default = SproutdHetzner.Server("Default", { serverType: "cx23", location: "nbg1" });
+```
+
+```diff lang="typescript" title="alchemy.run.ts"
+-providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers()),
++providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers(), Sproutd.providers()),
+```
+
+The bucket line goes away, because a sproutd pool has no state to share: each app's data is its own, on the box.
+
+## One box
+
+A workerd pool spreads a Worker's requests and Durable Objects over several instances. A sproutd pool is one server. It runs every Worker of the Stack, and each Durable Object runs in its app's own process, so there is no second instance to forward a call to.
+
+That is the trade: a request that one box can't take is not taken, and a box that is down is down. Give the box enough memory and CPU for what it runs, and put a proxy in front of it for TLS.
+
+## Bindings
+
+| Alchemy binding | On a sproutd pool |
+|---|---|
+| `plain_text`, `json` | `vars` |
+| `secret_text` | `vars`, read at serve time from the app's `secrets.env`; the compile declares the name |
+| `durable_object_namespace`, a class of the same Worker | a native Durable Object, with its own SQLite |
+| `durable_object_namespace`, a class of another Worker | refused |
+| `kv_namespace`, `d1`, `r2_bucket` | native, on the box's disk, private to the app |
+| the same KV, D1 or R2 name on two Workers | refused: the data is private to each app |
+| D1 migrations | compiled into the app, applied on first use |
+| `queue`, with a consumer in the same Worker | native queues: a Worker consumes only the queues it binds |
+| `service` | between the apps of the one box, default export only; a binding that names an `entrypoint` or `props` is refused |
+| `assets` | served by sproutd |
+| crons | compiled in, run by sproutd |
+| `analytics_engine` | stored in the app's own state with no SQL API; the sink Worker gets no data |
+| `ratelimit` | served: a counter per app, per box, not global |
+| `workflow`, `hyperdrive`, `memory_cache`, `worker_loader` | refused |
+
+A row that says refused is refused: a Worker that binds one fails the deploy with the Worker and the binding named, instead of deploying something that would not work.
+
+## What is refused
+
+Each of these is a typed error, raised while the pool plans or when it first reaches the box, naming what it refused:
+
+- A second box, or a bucket Layer: sproutd keeps its state on the box, so a bucket has nothing to hold.
+- TLS in the pool. sproutd serves plain HTTP: put a proxy or a load balancer in front.
+- A named deployment, a tail or a streaming tail, and an outbound Worker.
+- One KV, D1 or R2 name bound by two Workers.
+- A Durable Object class that lives in another Worker.
+- A box that is not Linux x86-64, or that has no `systemd`.
+
+## Data is private to each app
+
+A workerd pool shares KV, R2 and D1 by name: two Workers that bind the same name read the same data. sproutd keeps every app's data in its own directory, under its own namespace, so two Workers that ask for the same name are two different stores. The pool refuses that case rather than let one Worker believe it shares data with another. To pass data between Workers, give the data to one Worker and call it through a `service` binding.
+
+## Deploys
+
+A workerd pool builds a new image and replaces its instances with it. A sproutd pool copies the compiled app into the folder `sproutd serve` watches, and sproutd swaps it between requests: the next request after the swap runs the new module, and no process restarts. That is what a hot deploy means here. Nothing restarts for a Worker change, and a version that fails to load leaves the previous one serving. See [Compiling](/sproutd/compiling).
+
+## Not tried yet
+
+Effect workflows and `@alchemy.run/domain` models run on a workerd pool's Durable Objects. Nobody has run them on a sproutd pool yet, so treat them as unproven there.
+
+Next: [Upgrading](/sproutd/upgrading).

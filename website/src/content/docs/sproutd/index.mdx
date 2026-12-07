@@ -1,0 +1,66 @@
+---
+title: sproutd
+description: Run Workers and Durable Objects on sproutd, a native Workers runtime that hosts many apps on one server — with the same Worker and Durable Object files a workerd pool runs.
+---
+
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user, with memory, CPU and file limits and nothing else around it. One app can read another app's files, data and secrets. Serve only code you trust, or give sproutd a virtual machine of its own.
+
+sproutd is a Workers runtime that runs on one Linux server. It compiles each app ahead of time to native code, runs the app in its own process, and keeps the runtime the apps share loaded in memory. An idle app stops and wakes on its next request, so many small apps fit on one box.
+
+In Alchemy, a sproutd **pool** is the server your Workers run on. It is a [Layer](/infrastructure-as-effects/layers), like a [workerd pool](/workerd/pools), and it is given to a `Workerd.Worker` the same way. The Worker and the Durable Object files don't change at all: the pool does.
+
+## A quick example
+
+A pool on one Hetzner Cloud Server:
+
+```typescript title="src/cluster.ts"
+import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
+
+export const Default = SproutdHetzner.Server("Default", {
+  serverType: "cx23",
+  location: "nbg1",
+});
+```
+
+A Worker is given the pool in its Effect, exactly as it is given a workerd pool: `Effect.provide(Default)`, in the same file. Nothing in the Worker changes. [Workers](/workerd/workers#give-it-a-pool) shows the shape.
+
+The Stack adds sproutd's providers beside the ones for the platform the box runs on:
+
+```typescript title="alchemy.run.ts"
+providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers(), Sproutd.providers()),
+```
+
+`alchemy deploy` creates the Server, installs sproutd on it, compiles the Worker on your machine, and copies the compiled app to the box.
+
+Today the pool prints a Worker's `url` as `http://<Server address>:<port>`, with a port per Worker. That port does not answer yet: until per-app ports ship in sproutd, every app is reached through sproutd's one HTTP listener on port 8787, which picks the app by the request's `Host` header. With no `routes` in its configuration, an app's hostname is its name under `.localhost`. Use that name, not the printed per-app port.
+
+The `examples/sproutd-rooms` example in this repository is this example in full: the `examples/workerd-rooms` example with `src/cluster.ts` and the providers line changed.
+
+## How it differs from a workerd pool
+
+- **One box.** Every Worker of the Stack runs on the one server, and a Durable Object runs in its app's own process. There is no bucket and no second box.
+- **Hot deploys.** A deploy copies the new app into the folder `sproutd serve` watches, and it takes over between requests. The box is never restarted for a Worker change.
+- **Data is private to each app.** A Worker's KV, D1 and R2 are its own. Two Workers can't share one by name.
+- **Fewer bindings.** Some of the Cloudflare bindings a workerd pool serves are refused on sproutd, each with an error at plan time.
+
+[Differences from workerd](/sproutd/differences-from-workerd) lists all of it.
+
+## How many apps fit
+
+sproutd's README reports about 12.6 MiB per awake plain Worker against 57.5 MiB for workerd. Those are single trials on one host with 2 vCPU, capped at 1.5 GiB, and the workerd column is plain `workerd serve` `1.20261201.1`, not Alchemy's workerd pool.
+
+An Alchemy Effect app is much heavier: about 31 MiB awake. Plan for far fewer per box than the plain-Worker figure suggests, and measure your own. sproutd is also behind on CPU-heavy work, which runs 1.9 to 4.1 times slower than on workerd.
+
+## Where to start
+
+**Want to build?** Install the provider in [Setup](/sproutd/setup), choose a server in [Servers](/sproutd/servers), then read [Compiling](/sproutd/compiling).
+
+**Looking for something specific?** Every page of these docs is listed below.
+
+## The docs
+
+- [Setup](/sproutd/setup): install the provider and deploy your first Worker.
+- [Servers](/sproutd/servers): Hetzner, a box you already have, local Docker (coming), and the limits each app gets.
+- [Compiling](/sproutd/compiling): the compile kit, where a compile runs, and the cache.
+- [Differences from workerd](/sproutd/differences-from-workerd): the bindings that map, and what is refused.
+- [Upgrading](/sproutd/upgrading): a new release, the recompile it forces, and the rollback.

@@ -1,0 +1,70 @@
+---
+title: Setup
+description: Install the sproutd provider and the provider for the server you run it on, and deploy your first Worker to it.
+---
+
+import PackageManagers from "../../../components/PackageManagers.astro";
+
+export const pkgs = `alchemy@latest @alchemy.run/sproutd@latest @alchemy.run/workerd@latest effect`;
+
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user. One app can read another app's files, data and secrets. Serve only code you trust.
+
+sproutd has no account and no API. It runs on a box you name, so setting up means installing the provider and getting that box ready.
+
+## Prerequisites
+
+- [Node.js](https://nodejs.org) 24.11.1+ or [Bun](https://bun.sh) on the machine you deploy from
+- A Linux x86-64 server, which is either a [Hetzner Cloud](/hetzner/setup) account or a box you can reach over SSH
+- Docker, only for the local Docker pool, which is coming and not needed yet
+
+The server needs `systemd`, `curl`, `sha256sum` and `tar`, and outbound HTTPS to `github.com` to download the release. The install checks the platform, systemd and the tools before it writes anything, and names what is missing. The SSH user must be `root` or have passwordless `sudo`, because the pool creates a system user and a service for sproutd.
+
+## Install
+
+<PackageManagers add={pkgs} />
+
+`@alchemy.run/workerd` holds the Worker and Durable Object resources the pool hosts. Install the package for your server as well: `@alchemy.run/hetzner` for a Hetzner Server, nothing for a box you already have. [Hetzner setup](/hetzner/setup) has the token.
+
+## Add the providers
+
+```typescript title="alchemy.run.ts"
+import * as Hetzner from "@alchemy.run/hetzner";
+import * as Sproutd from "@alchemy.run/sproutd";
+import * as Workerd from "@alchemy.run/workerd";
+import * as Alchemy from "alchemy";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import Api from "./src/api.ts";
+
+export default Alchemy.Stack(
+  "MyApp",
+  {
+    providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers(), Sproutd.providers()),
+    state: Alchemy.localState(),
+  },
+  Effect.gen(function* () {
+    const api = yield* Api;
+    return { url: api.url };
+  }),
+);
+```
+
+For a box you already have, drop `Hetzner.providers()`. `Sproutd.providers()` holds the install, and the Worker stays with the workerd providers.
+
+## Deploy it
+
+```sh
+alchemy deploy
+```
+
+The first deploy takes a few minutes, and a Worker compiles again only when its own code or configuration changes:
+
+- the pool creates the Server, or checks the box you named;
+- it downloads the sproutd release, checks its SHA-256, and starts it as the `sproutd` service;
+- it downloads the compile kit to `.alchemy/sproutd/kit-<version>/` on your machine, compiles each Worker there, and copies the compiled app to the box.
+
+The Worker's `url` is printed as `http://<address>:<port>`, in plain HTTP. That per-app port is planned but not served yet: until it lands, reach the app on sproutd's port 8787 by its hostname, which is its name under `.localhost` unless its configuration sets `routes`. Put a proxy in front of the box for TLS, as [Servers](/sproutd/servers#where-callers-reach-a-worker) shows.
+
+`alchemy destroy` removes the install from the box. On a Server the pool created, it deletes the Server too.
+
+Next: choose a server in [Servers](/sproutd/servers).

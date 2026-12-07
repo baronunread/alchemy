@@ -907,6 +907,21 @@ const SECTIONS: Section[] = [
     },
   },
   {
+    heading: "sproutd",
+    intro:
+      "Workers and Durable Objects on one Linux server, compiled ahead of time to native code: a pool on Hetzner, on a box you already have, or in local Docker. sproutd's open mode runs code you trust; it is not a sandbox.",
+    pages: {
+      slugs: [
+        "sproutd/index",
+        "sproutd/setup",
+        "sproutd/servers",
+        "sproutd/compiling",
+        "sproutd/differences-from-workerd",
+        "sproutd/upgrading",
+      ],
+    },
+  },
+  {
     heading: "Effect Cluster",
     intro:
       "Effect Cluster entities, workflows, singletons and crons, on a Postgres database and a pool of runners you run on Docker, AWS, GCP, Kubernetes, Fly or Hetzner, or on Cloudflare Durable Objects, called by id from any runtime.",
