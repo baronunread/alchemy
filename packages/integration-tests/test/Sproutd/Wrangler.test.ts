@@ -11,6 +11,7 @@ import {
   type WorkerDescription,
 } from "@alchemy.run/workerd";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 
 /** A Worker as a pool hands it over, with one field changed per case. */
 const worker = (overrides: Partial<WorkerDescription> = {}): WorkerDescription => ({
@@ -85,7 +86,7 @@ describe("Sproutd/Wrangler", { tags: ["unit", "local"] }, () => {
           { type: "json", name: "COUNT", json: 3 },
           { type: "secret_text", name: "TOKEN" },
         ],
-        secrets: { TOKEN: "never-in-the-file" },
+        secrets: { TOKEN: Redacted.make("never-in-the-file") },
       }),
     );
     expect(config.vars).toStrictEqual({
