@@ -1,6 +1,6 @@
 {
   "name": "@alchemy.run/sproutboat",
-  "version": "2.0.0-beta.87",
+  "version": "2.0.0-beta.88",
   "description": "Deploy Alchemy Workers to Sproutboat Cloud.",
   "keywords": [
     "alchemy",
@@ -32,6 +32,7 @@
     "./package.json": "./package.json"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./lib/index.d.ts",
@@ -56,8 +57,8 @@
   "dependencies": {
     "@alchemy.run/cloudflare": "workspace:*",
     "@alchemy.run/sql": "workspace:*",
-    "@distilled.cloud/core": "1.0.0-rc.21",
-    "@distilled.cloud/sproutboat": "1.0.0-rc.21"
+    "@distilled.cloud/core": "workspace:*",
+    "@distilled.cloud/sproutboat": "workspace:*"
   },
   "devDependencies": {
     "@types/bun": "catalog:",
