@@ -1,0 +1,60 @@
+#!/usr/bin/env bun
+// A stand-in for a released compile kit's entry, for the pool's Compile tests.
+// Same interface as the real one (`compile --wrangler <file> --out <dir>
+// [--cache <dir>]`), and it writes the three files a real run writes.
+//
+// It also records what a test needs to see of it, beside itself (the fixture is
+// copied into the test's kit cache, so this never touches the repository):
+// - `spawns.log`: one `start <ms>` and one `end <ms>` line per run, so a test
+//   can count runs and measure how many overlapped;
+// - `delay-ms`: how long a run takes, when a test wants them to overlap.
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+const kit = import.meta.dir;
+const args = process.argv.slice(2);
+const flag = (name) => {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+};
+
+const wrangler = flag("--wrangler");
+const out = flag("--out");
+if (wrangler === undefined || out === undefined) {
+  console.error(JSON.stringify({ reason: "--wrangler and --out are required", field: "arguments" }));
+  process.exit(2);
+}
+
+const text = readFileSync(wrangler, "utf8");
+let name = "";
+try {
+  name = JSON.parse(text).name ?? "";
+} catch {
+  name = "";
+}
+
+const log = join(kit, "spawns.log");
+appendFileSync(log, `start ${Date.now()}\n`);
+const delayFile = join(kit, "delay-ms");
+if (existsSync(delayFile)) {
+  const delay = Number(readFileSync(delayFile, "utf8").trim());
+  if (Number.isFinite(delay) && delay > 0) await Bun.sleep(delay);
+}
+appendFileSync(log, `end ${Date.now()}\n`);
+
+if (name === "refuse-me") {
+  console.error(JSON.stringify({ reason: "sproutd has no engine for the hyperdrive binding", field: "hyperdrive" }));
+  console.error(
+    JSON.stringify({ reason: "a Durable Object names a class in another script", field: "durable_objects" }),
+  );
+  process.exit(2);
+}
+if (name === "crash-me") {
+  for (let line = 1; line <= 60; line += 1) console.error(`crash line ${line}`);
+  process.exit(3);
+}
+
+mkdirSync(out, { recursive: true });
+writeFileSync(join(out, "module.so"), Buffer.from(`fake module for ${name}\n`));
+copyFileSync(wrangler, join(out, "wrangler.jsonc"));
+writeFileSync(join(out, "build.json"), JSON.stringify({ name, kit: "fake" }));
