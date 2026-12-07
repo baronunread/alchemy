@@ -1,8 +1,7 @@
 # sproutd rooms
 
-Chat rooms on [sproutd](https://github.com/sproutboat/sproutd), a runtime that
-hosts many Workers on one Linux server: a Worker and a Durable Object class,
-on one Hetzner Cloud Server.
+Chat rooms on sproutd, a runtime that hosts many Workers on one Linux server:
+a Worker and a Durable Object class, on one Hetzner Cloud Server.
 
 It is the [workerd rooms](../workerd-rooms) example with the pool swapped.
 `src/room.ts` and `src/api.ts` are the same files, byte for byte.
@@ -47,7 +46,7 @@ is given it in its own `Effect.provide`.
 
 The platform changes with the pool here: `workerd-rooms` runs on the local
 Docker swarm, and this example on a Hetzner Server, because sproutd's Docker
-pool is only for trying a stack without a server. The change of pool is the
+pool is coming and not available yet. The change of pool is the
 line that matters: `WorkerdDocker.SwarmPool` and its bucket become one
 `SproutdHetzner.Server`, and the Worker is untouched.
 
@@ -55,7 +54,7 @@ line that matters: `WorkerdDocker.SwarmPool` and its bucket become one
 
 You need a Hetzner Cloud token: alchemy asks for it on the first deploy and
 keeps it in the profile. sproutd's open mode runs code you trust: it is not a
-sandbox.
+sandbox, and every app runs as the same `sproutd` user.
 
 ```sh
 pnpm alchemy deploy
@@ -63,13 +62,21 @@ pnpm alchemy deploy
 
 The first deploy takes a few minutes: it creates the Server, installs sproutd,
 compiles the Worker on your machine and copies it to the box. It prints the
-Worker's URL.
+Worker's URL with a port per Worker, but that port is not served yet: reach
+the app through sproutd's listener on port 8787, with its hostname as the
+`Host` header. With no `routes` in its configuration, the hostname is the
+Worker's name under `.localhost`.
 
-Post to a room and read it back:
+Post to a room and read it back, substituting the Server's address and the
+app's hostname:
 
 ```sh
-curl -X POST "$URL/rooms/lobby?author=sam" -d "hello"
-curl "$URL/rooms/lobby"
+# The app's hostname is its name under `.localhost` unless it sets `routes`.
+BASE=http://<server-address>:8787
+APP=<app-name>
+
+curl -X POST -H "Host: $APP.localhost" "$BASE/rooms/lobby?author=sam" -d "hello"
+curl -H "Host: $APP.localhost" "$BASE/rooms/lobby"
 ```
 
 Every request reaches the one box. The room runs in the Worker's process, so

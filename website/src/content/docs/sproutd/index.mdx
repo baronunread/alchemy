@@ -3,11 +3,11 @@ title: sproutd
 description: Run Workers and Durable Objects on sproutd, a native Workers runtime that hosts many apps on one server — with the same Worker and Durable Object files a workerd pool runs.
 ---
 
-sproutd runs code you trust. It is not a sandbox: every app runs as your user, with memory, CPU and file limits and nothing else around it, and it can read the rest of the box. Serve only code you trust, or give sproutd a virtual machine of its own.
+sproutd runs code you trust. It is not a sandbox: every app runs as the same `sproutd` user, with memory, CPU and file limits and nothing else around it. One app can read another app's files, data and secrets. Serve only code you trust, or give sproutd a virtual machine of its own.
 
 sproutd is a Workers runtime that runs on one Linux server. It compiles each app ahead of time to native code, runs the app in its own process, and keeps the runtime the apps share loaded in memory. An idle app stops and wakes on its next request, so many small apps fit on one box.
 
-In Alchemy, a sproutd **pool** is the server your Workers run on. It is a Layer, like a [workerd pool](/workerd/pools), and it is given to a `Workerd.Worker` the same way. The Worker and the Durable Object files don't change at all: the pool does.
+In Alchemy, a sproutd **pool** is the server your Workers run on. It is a [Layer](/infrastructure-as-effects/layers), like a [workerd pool](/workerd/pools), and it is given to a `Workerd.Worker` the same way. The Worker and the Durable Object files don't change at all: the pool does.
 
 ## A quick example
 
@@ -30,9 +30,11 @@ The Stack adds sproutd's providers beside the ones for the platform the box runs
 providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers(), Sproutd.providers()),
 ```
 
-`alchemy deploy` creates the Server, installs sproutd on it, compiles the Worker on your machine, and copies the compiled app to the box. The Worker's `url` is `http://<Server address>:<port>`.
+`alchemy deploy` creates the Server, installs sproutd on it, compiles the Worker on your machine, and copies the compiled app to the box.
 
-[`examples/sproutd-rooms`](https://github.com/alchemy-run/alchemy/tree/main/examples/sproutd-rooms) is this example in full: the [`examples/workerd-rooms`](https://github.com/alchemy-run/alchemy/tree/main/examples/workerd-rooms) example with `src/cluster.ts` and the providers line changed.
+Today the pool prints a Worker's `url` as `http://<Server address>:<port>`, with a port per Worker. That port does not answer yet: until per-app ports ship in sproutd, every app is reached through sproutd's one HTTP listener on port 8787, which picks the app by the request's `Host` header. With no `routes` in its configuration, an app's hostname is its name under `.localhost`. Use that name, not the printed per-app port.
+
+The `examples/sproutd-rooms` example in this repository is this example in full: the `examples/workerd-rooms` example with `src/cluster.ts` and the providers line changed.
 
 ## How it differs from a workerd pool
 
@@ -45,9 +47,9 @@ providers: Layer.mergeAll(Hetzner.providers(), Workerd.providers(), Sproutd.prov
 
 ## How many apps fit
 
-sproutd's own README has the current numbers, measured on one Linux server with 2 vCPU, capped at 1.5 GiB, against workerd `1.20261201.1`: about 12.6 MiB per app against workerd's 57.5 MiB, and 1,000 apps awake in 1.5 GiB against workerd running out of memory at 600.
+sproutd's README reports about 12.6 MiB per awake plain Worker against 57.5 MiB for workerd. Those are single trials on one host with 2 vCPU, capped at 1.5 GiB, and the workerd column is plain `workerd serve` `1.20261201.1`, not Alchemy's workerd pool.
 
-Those are plain Workers. An Alchemy Effect Worker compiles to a much larger module, so plan for fewer per box until you have measured your own.
+An Alchemy Effect app is much heavier: about 31 MiB awake. Plan for far fewer per box than the plain-Worker figure suggests, and measure your own. sproutd is also behind on CPU-heavy work, which runs 1.9 to 4.1 times slower than on workerd.
 
 ## Where to start
 
@@ -58,7 +60,7 @@ Those are plain Workers. An Alchemy Effect Worker compiles to a much larger modu
 ## The docs
 
 - [Setup](/sproutd/setup): install the provider and deploy your first Worker.
-- [Servers](/sproutd/servers): Hetzner, a box you already have, local Docker, and the limits each app gets.
+- [Servers](/sproutd/servers): Hetzner, a box you already have, local Docker (coming), and the limits each app gets.
 - [Compiling](/sproutd/compiling): the compile kit, where a compile runs, and the cache.
 - [Differences from workerd](/sproutd/differences-from-workerd): the bindings that map, and what is refused.
 - [Upgrading](/sproutd/upgrading): a new release, the recompile it forces, and the rollback.
