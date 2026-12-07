@@ -39,6 +39,11 @@ export interface ServerOptions extends SproutdPoolSettings {
  * the pool. It is one box: there is no cluster, no replication and no
  * failover. sproutd's open mode runs code you trust and is not a sandbox.
  *
+ * The Server's SSH host key is not known until it is first reached, so the
+ * first deploy records the key it presents (trust on first use) in the
+ * install's state, and every later deploy, the apps' and the destroy refuse a
+ * Server that presents another one with `Sproutd.HostKeyMismatch`.
+ *
  * Each Worker listens on a port of its own, open on the Server's public
  * address in plain HTTP, and its `url` names the Server. The Server's
  * Firewall opens SSH, the range the pool picks Workers' ports from

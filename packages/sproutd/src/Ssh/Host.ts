@@ -18,6 +18,15 @@ export interface HostOptions extends SproutdPoolSettings {
   user?: string;
   /** The user's private key, in PEM. */
   privateKey: Redacted.Redacted<string>;
+  /**
+   * The box's SSH host key, `"<type> <base64>"`, as `ssh-keyscan` or
+   * `/etc/ssh/ssh_host_ed25519_key.pub` prints it. Every connection of the
+   * pool, the install, the apps and the destroy, is checked against it; a
+   * box that presents another one is refused with `Sproutd.HostKeyMismatch`
+   * before anything runs on it. Left out, the first deploy records the key
+   * the box presents (trust on first use) and every later one holds to it.
+   */
+  hostKey?: string;
 }
 
 /**
@@ -34,6 +43,16 @@ export interface HostOptions extends SproutdPoolSettings {
  *
  * A pool on a box you have needs the release's checksum until it is pinned
  * in this package, and the kit's when it compiles with an unreleased one.
+ *
+ * ### Pinning the box's host key
+ * **Example:** A box whose key you know
+ * ```typescript
+ * export const Default = SproutdSsh.Host("Default", {
+ *   host: "203.0.113.10",
+ *   privateKey: Redacted.make(key),
+ *   hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...",
+ * });
+ * ```
  *
  * ### Running an unreleased build
  * **Example:** A release and a kit from your own mirror
@@ -74,5 +93,6 @@ export const Host = (
         host: options.host,
         user: options.user ?? "root",
         privateKey: options.privateKey,
+        ...(options.hostKey === undefined ? {} : { hostKey: options.hostKey }),
       }),
   });
