@@ -17,7 +17,7 @@ Your Worker and Durable Object files don't change. They still import `@alchemy.r
 -export const Default = WorkerdDocker.SwarmPool("Default", { replicas: 3 }).pipe(Layer.provide(Bucket));
 +// after: one sproutd pool, one box, no bucket
 +import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
-+export const Default = SproutdHetzner.Server("Default", { serverType: "cx23", location: "nbg1" });
++export const Default = SproutdHetzner.Server("Default", { serverType: "cpx22", location: "nbg1" });
 ```
 
 ```diff lang="typescript" title="alchemy.run.ts"
