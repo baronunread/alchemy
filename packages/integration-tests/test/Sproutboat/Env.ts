@@ -75,6 +75,14 @@ export const appName = (stack: { readonly stage: string }, slug: string) => {
   return `alchemy-live-${suffix}-${slug}`;
 };
 
+/** The URL an app in the test team must answer at: `<app>.<team>.<domain>`. */
+export const appUrl = (name: string) => {
+  if (testTeam === undefined) {
+    throw new Error("SPROUTBOAT_TEAM must be set to build an app URL");
+  }
+  return `https://${name}.${testTeam}.${appDomain}`;
+};
+
 /**
  * The app one live test creates: a unique `alchemy-live-*` name, deleted in a
  * `finally` path whatever the body does, and again at the start so a previous
