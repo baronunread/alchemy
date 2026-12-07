@@ -187,7 +187,7 @@ export const toWrangler = (
     const d1Databases: Array<{ binding: string; database_name: string; database_id: string }> = [];
     const r2Buckets: Array<{ binding: string; bucket_name: string }> = [];
     const queueProducers: Array<{ binding: string; queue: string }> = [];
-    const services: Array<Record<string, unknown>> = [];
+    const services: Array<{ binding: string; service: string }> = [];
     const analyticsEngineDatasets: Array<{ binding: string; dataset: string }> = [];
     const ratelimits: Array<{
       name: string;
