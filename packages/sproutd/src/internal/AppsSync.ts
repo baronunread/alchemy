@@ -24,8 +24,11 @@
  *   is never readable by anyone else, not even for a moment;
  * - one sync at a time holds a `flock` on the box for its whole run (a held
  *   SSH session, so a deploy machine that dies releases it);
- * - the operator token is read on the box and handed to `curl` on stdin,
+ * - the operator token is read on the box as `sproutd`, never as root (the
+ *   state folder is the daemon's to write), and handed to `curl` on stdin,
  *   never on a command line;
+ * - the apps and releases folders are root's, and anything in them root did
+ *   not make is removed before a sync writes there;
  * - `timeoutMs` is a deadline for the reload and the probe together.
  *
  * The content hash that names a release covers the module, the wrangler file,
@@ -346,17 +349,46 @@ const releaseOwner = (entry: string) => {
 
 /**
  * A call to the operator API. The daemon answers only its own user (it checks
- * the peer of its socket), so the script, running as root, reads the socket
- * path and the token and runs `curl` as `sproutd` through `runuser`. The
- * token goes to `curl` on stdin (`-H @-`) from the shell's own `printf`, so
- * it is never in any process's arguments.
+ * the peer of its socket), and the state directory is the daemon's to write,
+ * so the whole call runs as `sproutd` through `runuser`: root never opens a
+ * file there. A `sproutd` process that points `admin.token` at `/etc/shadow`
+ * makes this call fail, never read the file. The token goes to `curl` on
+ * stdin (`-H @-`) from the shell's own `printf`, so it is never in any
+ * process's arguments.
  */
-const apiScript = (stateDir: string, method: "GET" | "POST", route: string) =>
+export const apiScript = (stateDir: string, method: "GET" | "POST", route: string) =>
   [
     "set -eu",
-    `sock="$(cat ${quote(`${stateDir}/admin.path`)})"`,
-    `printf 'Authorization: Bearer %s\\n' "$(cat ${quote(`${stateDir}/admin.token`)})" |`,
-    `  runuser -u sproutd -- curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
+    `runuser -u sproutd -- sh -c ${quote(
+      [
+        "set -eu",
+        `token="$(cat "$1/admin.token")"`,
+        `sock="$(cat "$1/admin.path")"`,
+        `printf 'Authorization: Bearer %s\\n' "$token" |`,
+        `  curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
+      ].join("\n"),
+    )} sh ${quote(stateDir)}`,
+    "",
+  ].join("\n");
+
+/**
+ * Whether the daemon is there to ask at all, run as `sproutd`: `daemon=absent`
+ * when there is no `sproutd` user, no operator socket, or nothing listening on
+ * it (curl's exit 7), else `daemon=up`. A delete of a box whose daemon is gone
+ * removes the links and needs no reload; one whose daemon answers must reload.
+ */
+const daemonScript = (stateDir: string) =>
+  [
+    "set -eu",
+    "if ! id -u sproutd >/dev/null 2>&1; then echo daemon=absent; exit 0; fi",
+    `runuser -u sproutd -- sh -c ${quote(
+      [
+        `sock="$(cat "$1/admin.path" 2>/dev/null || true)"`,
+        `if [ -z "$sock" ] || [ ! -S "$sock" ]; then echo daemon=absent; exit 0; fi`,
+        `rc=0; curl -sS --max-time ${API_TIMEOUT_SECONDS} -o /dev/null --unix-socket "$sock" http://sproutd/apps 2>/dev/null || rc=$?`,
+        `if [ "$rc" = 7 ]; then echo daemon=absent; else echo daemon=up; fi`,
+      ].join("\n"),
+    )} sh ${quote(stateDir)}`,
     "",
   ].join("\n");
 
@@ -482,12 +514,27 @@ export const syncApps = (
 
     // Both folders must exist and be one filesystem: the swap is one atomic
     // rename of a symlink, and a rename cannot cross filesystems.
+    //
+    // Root writes both folders (links, release folders, markers, the naming
+    // key, the lock), so neither may be the daemon's: a `sproutd` process
+    // that could plant a link there would turn each of those writes into a
+    // root write of any file. Both are made `root:sproutd 0755` (the daemon
+    // only reads them), and anything in them root did not make (left by an
+    // earlier install that gave them to `sproutd`) is removed before the
+    // first write.
     const lock = `${releasesDir}/.lock`;
     const devices = yield* box(
       "prepare",
       [
         "set -eu",
-        `mkdir -p ${quote(appsDir)} ${quote(releasesDir)}`,
+        `if getent group sproutd >/dev/null 2>&1; then group=sproutd; else group=root; fi`,
+        `for dir in ${quote(appsDir)} ${quote(releasesDir)}; do`,
+        `  if [ -L "$dir" ]; then echo "$dir is a symlink; the apps and releases folders must be real folders" >&2; exit 1; fi`,
+        `  mkdir -p -- "$dir"`,
+        `  chown "root:$group" "$dir"`,
+        `  chmod 0755 "$dir"`,
+        `  find "$dir" -mindepth 1 -maxdepth 1 ! -user root -exec rm -rf -- {} +`,
+        `done`,
         `touch ${quote(lock)}`,
         `stat -c %d ${quote(releasesDir)} ${quote(appsDir)}`,
       ].join("\n"),
