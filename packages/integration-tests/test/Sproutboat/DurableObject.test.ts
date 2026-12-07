@@ -3,6 +3,7 @@ import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
 import * as Api from "@distilled.cloud/sproutboat";
 import * as Effect from "effect/Effect";
+import { assertTestTeam, fromEnv } from "./Env.ts";
 import CounterApi from "./fixtures/counter.ts";
 import { fetchUntil } from "./Http.ts";
 
@@ -10,32 +11,40 @@ const { test } = Test.make({ providers: Sproutboat.providers() });
 
 const tags = ["provider:sproutboat", "provider:sproutboat:worker", "live"];
 
+// Credentials come from the environment only (see Env.ts).
+const live = test.provider.skipIf(!fromEnv);
+
 /**
  * An Effect-native Worker with a Durable Object deploys unchanged: Alchemy's
  * own bundle and `durable_object_namespace` bindings reach the app, and the
  * object keeps its SQL storage between requests.
+ *
+ * The fixture declares its own Worker class, so the app takes the engine's
+ * generated name (stack, logical id, stage and instance suffix) rather than an
+ * explicit `alchemy-live-*` one; it is unique per deploy, and deleted in the
+ * `finally` path like the rest of the suite.
  */
-test.provider(
+live(
   "an Effect Worker with a Durable Object deploys and counts hits",
   (stack) =>
     Effect.gen(function* () {
+      yield* assertTestTeam;
       yield* stack.destroy();
+      let project: string | undefined;
+      yield* Effect.gen(function* () {
+        const worker = yield* stack.deploy(CounterApi);
+        project = worker.workerName;
+        const first = yield* fetchUntil(`${worker.url}/hit`, (text) => text.includes('"n":1'));
+        expect(JSON.parse(first)).toEqual({ n: 1 });
+        const second = yield* fetchUntil(`${worker.url}/hit`, (text) => text.includes('"n":2'));
+        expect(JSON.parse(second)).toEqual({ n: 2 });
 
-      const worker = yield* stack.deploy(
-        Effect.gen(function* () {
-          return yield* CounterApi;
-        }),
-      );
-      const first = yield* fetchUntil(`${worker.url}/hit`, (text) => text.includes('"n":1'));
-      expect(JSON.parse(first)).toEqual({ n: 1 });
-      const second = yield* fetchUntil(`${worker.url}/hit`, (text) => text.includes('"n":2'));
-      expect(JSON.parse(second)).toEqual({ n: 2 });
+        const deployed = yield* Api.getApp({ project: worker.workerName });
+        expect(deployed.spec?.bindings?.map((b) => b.kind)).toContain("do");
+      }).pipe(Effect.ensuring(stack.destroy().pipe(Effect.ignore)));
 
-      const app = yield* Api.getApp({ project: worker.workerName });
-      expect(app.spec?.bindings?.map((b) => b.kind)).toContain("do");
-
-      yield* stack.destroy();
-      const gone = yield* Api.getApp({ project: worker.workerName }).pipe(Effect.flip);
+      // Delete returns once the app is gone (the `finally` path deleted it).
+      const gone = yield* Api.getApp({ project: project! }).pipe(Effect.flip);
       expect(gone._tag).toEqual("NotFound");
     }),
   { timeout: 120_000, tags },

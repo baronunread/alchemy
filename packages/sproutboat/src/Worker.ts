@@ -119,6 +119,7 @@ export const LiveWorkerProvider = () =>
       const getWhoami = yield* Sproutboat.getWhoami;
       const getApp = yield* Sproutboat.getApp;
       const deleteApp = yield* Sproutboat.deleteApp;
+      const listSecrets = yield* Sproutboat.listSecrets;
       const patchSecrets = yield* Sproutboat.patchSecrets;
       // The domain the Cloud serves apps under. The Cloud does not report it, so
       // another Sproutboat Cloud sets `SPROUTBOAT_APP_DOMAIN`; an app that exists
@@ -221,7 +222,26 @@ export const LiveWorkerProvider = () =>
           const project = output?.workerName ?? (yield* resolveName(id, olds?.name));
           const app = yield* observe(project);
           if (app === undefined) return undefined;
-          if (output !== undefined) return { ...output, workerId: app.app_id ?? output.workerId };
+          const crons = app.spec?.crons ?? [];
+          if (output !== undefined) {
+            // Observation over assumption: a Worker's crons and secret names
+            // can change without this stack (a CLI deploy, a rotated key).
+            // `secret:list` is not in every key's grants, and a key without
+            // it still owns the app, so keep what state recorded.
+            const secretNames = yield* listSecrets({ project }).pipe(
+              Effect.map((listed) => listed.secrets ?? []),
+              Effect.catchTags({
+                Forbidden: () => Effect.succeed(output.secretNames ?? []),
+                NotFound: () => Effect.succeed(output.secretNames ?? []),
+              }),
+            );
+            return {
+              ...output,
+              workerId: app.app_id ?? output.workerId,
+              crons,
+              secretNames,
+            };
+          }
           // The app exists but this stack has no record of deploying it, and an
           // app carries no ownership marker: leave the takeover to `--adopt`.
           const owner = yield* team();
@@ -233,7 +253,7 @@ export const LiveWorkerProvider = () =>
               host: hostOf(app, project, owner.slug),
               hash: emptyHash,
               durableObjectClasses: [],
-              crons: app.spec?.crons ?? [],
+              crons,
               secretNames: [],
             }),
           );
@@ -251,7 +271,14 @@ export const LiveWorkerProvider = () =>
           if (unsupportedProps(news).length > 0) return { action: "update" } as const;
           if (!Array.isArray(newBindings) || !isResolved(newBindings)) return undefined;
 
-          const source = yield* resolveSource(news);
+          const source = yield* resolveSource(
+            // `stripEffects` keeps plain data only, so it drops the hook
+            // functions of `build` plugins. Hashing builds the bundle, which
+            // needs them as written.
+            (desired as WorkerProps).build === undefined
+              ? news
+              : { ...news, build: (desired as WorkerProps).build },
+          );
           const slots = yield* source.hash(sourceContext(id, fqn, project, news), output.hash);
           if (slots.bundle !== undefined && slots.bundle !== output.hash?.bundle) {
             return { action: "update" } as const;
@@ -278,6 +305,16 @@ export const LiveWorkerProvider = () =>
           // Observe: who owns the key, and what the app is called.
           const project = output?.workerName ?? (yield* resolveName(id, news.name));
           const owner = yield* team();
+          if (output !== undefined && output.accountId !== owner.id) {
+            // The key belongs to another team than the one this Worker was
+            // deployed with. A replacement cannot move the app (the old
+            // generation's delete would run with the new key and target the
+            // new team's app of the same name), so the old app stays where it
+            // is and the deploy continues on the new team.
+            yield* Effect.logWarning(
+              `Worker "${id}" was deployed to team ${output.accountId}, and this key belongs to team ${owner.id} (${owner.slug}). It now deploys to ${owner.slug}; the app on team ${output.accountId} is not deleted.`,
+            );
+          }
           const existing = yield* observe(project);
           const host = hostOf(existing, project, owner.slug);
           const selfUrl = `https://${host}`;
@@ -346,7 +383,22 @@ export const LiveWorkerProvider = () =>
               Effect.map((patch) => patch.record_generation),
               Effect.catchTag("NotFound", () => Effect.succeed(undefined)),
             );
-            if (patched !== undefined) yield* waitUntilApplied({ project, generation: patched });
+            if (patched !== undefined) {
+              // The delete is a write of its own and restarts the app; the
+              // build below writes the authoritative generation. A slow or
+              // failed apply of this intermediate generation is not a deploy
+              // failure, so it is reported and the build goes on.
+              yield* waitUntilApplied({
+                project,
+                generation: patched,
+                timeout: "45 seconds",
+              }).pipe(
+                Effect.catchTags({
+                  SproutboatApplyFailed: (error) => Effect.logWarning(error.message),
+                  SproutboatDeployTimeout: (error) => Effect.logWarning(error.message),
+                }),
+              );
+            }
           }
 
           // Ensure + sync: one build creates the app or updates it in place.
