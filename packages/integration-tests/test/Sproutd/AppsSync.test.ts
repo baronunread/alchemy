@@ -532,7 +532,9 @@ it.effect(
       expect(result._tag).toBe("Failure");
       if (result._tag === "Failure") {
         expect(result.failure._tag).toBe("Sproutd.AppsSyncFailed");
-        expect(result.failure.step).toBe("secrets");
+        if (result.failure._tag === "Sproutd.AppsSyncFailed") {
+          expect(result.failure.step).toBe("secrets");
+        }
         expect(result.failure.message).not.toContain("two");
       }
     }).pipe(Effect.provide(services)),
