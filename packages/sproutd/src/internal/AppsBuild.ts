@@ -213,7 +213,8 @@ export interface BuiltApp {
   readonly secrets: Readonly<Record<string, Redacted.Redacted<string>>>;
 }
 
-export const sha256 = (text: string) => Effect.sync(() => createHash("sha256").update(text).digest("hex"));
+export const sha256 = (text: string) =>
+  Effect.sync(() => createHash("sha256").update(text).digest("hex"));
 
 /** A D1 migrations folder's `.sql` files, in name order. */
 const readMigrationDir = (fs: FileSystem.FileSystem, path: Path.Path) => (dir: string) =>
@@ -320,12 +321,15 @@ export const localFailure = (step: string) => (cause: { readonly message: string
   new AppsSyncFailed({ host: "localhost", step, message: `${step} failed: ${cause.message}` });
 
 /** Put the release's kit on the box under the SSH user's cache, and resolve to its folder. */
-export const ensureKitOnBox = (ssh: BoxSsh, host: string, version: string, kit: KitSource | undefined) =>
+export const ensureKitOnBox = (
+  ssh: BoxSsh,
+  host: string,
+  version: string,
+  kit: KitSource | undefined,
+) =>
   Effect.gen(function* () {
     const url = kit?.source ?? kitReleaseUrl(version);
-    const checksum = (
-      kit?.checksum ?? pinnedKitChecksum(version)
-    )?.toLowerCase();
+    const checksum = (kit?.checksum ?? pinnedKitChecksum(version))?.toLowerCase();
     if (checksum === undefined) {
       return yield* new ChecksumError({
         artifact: "kit",
@@ -383,4 +387,3 @@ export const ensureKitOnBox = (ssh: BoxSsh, host: string, version: string, kit: 
     }
     return line.slice("kit=".length).trim();
   });
-

@@ -398,14 +398,20 @@ describe("Sproutd.Install unit", { tags: ["unit", "provider:sproutd"] }, () => {
         sudo: false,
         owner: "app/dev/PoolInstall",
       });
-      expect(script).toContain("install -d -m 0755 -o root -g sproutd /srv/sproutd/apps /srv/sproutd/releases");
+      expect(script).toContain(
+        "install -d -m 0755 -o root -g sproutd /srv/sproutd/apps /srv/sproutd/releases",
+      );
       expect(script).not.toContain("-o sproutd -g sproutd /srv/sproutd/apps");
       expect(script).toContain("owner='app/dev/PoolInstall'");
       expect(script).toContain("owner_conflict=");
       // The claim is checked under the install's flock, before anything is written.
       expect(script.indexOf("flock -w 300 9")).toBeLessThan(script.indexOf("owner_conflict="));
       expect(script.indexOf("owner_conflict=")).toBeLessThan(script.indexOf("tar --no-same-owner"));
-      const foreign = Unit.deleteScript({ retainData: true, sudo: false, owner: "app/dev/PoolInstall" });
+      const foreign = Unit.deleteScript({
+        retainData: true,
+        sudo: false,
+        owner: "app/dev/PoolInstall",
+      });
       expect(foreign.indexOf("foreign=")).toBeLessThan(foreign.indexOf("systemctl stop"));
       expect(Unit.deleteScript({ retainData: true, sudo: false })).not.toContain("foreign=");
     }),
@@ -783,7 +789,9 @@ describe.sequential("Sproutd.Install over SSH", { tags: TAGS }, () => {
         const back = yield* withSsh(ctx.key, stateOf);
         expect(back.current).toEqual(`/opt/sproutd/${V1}`);
         expect(back.ready).toEqual("ok");
-        const pending = yield* withSsh(ctx.key, (ssh) => stdoutOf(ssh, "cat /opt/sproutd/.pending"));
+        const pending = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, "cat /opt/sproutd/.pending"),
+        );
         expect(pending).toEqual(`/opt/sproutd/${V2}`);
         // A revert of a box that no longer runs V2 does nothing.
         const skipped = yield* withSsh(ctx.key, (ssh) =>

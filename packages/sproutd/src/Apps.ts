@@ -202,12 +202,19 @@ export const AppsProvider = () =>
           user: userOf(news),
           privateKey: privateKeyOf(news),
           hostKey: news.hostKey ?? output?.hostKey,
-        }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(localFailure("open SSH")(error))));
+        }).pipe(
+          Effect.catchTag("Hetzner.SshError", (error) =>
+            Effect.fail(localFailure("open SSH")(error)),
+          ),
+        );
         return yield* Effect.ensuring(
           Effect.gen(function* () {
-            const sudo = (yield* ssh
-              .run("id -u", { timeoutMs: 120_000 })
-              .pipe(Effect.mapError((error) => localFailure("open SSH")(error)))).stdout.trim() !== "0";
+            const sudo =
+              (yield* ssh
+                .run("id -u", { timeoutMs: 120_000 })
+                .pipe(
+                  Effect.mapError((error) => localFailure("open SSH")(error)),
+                )).stdout.trim() !== "0";
             // A version whose apps failed last time is pending on the box:
             // switch to it again before its apps go up.
             yield* ssh
@@ -266,22 +273,24 @@ export const AppsProvider = () =>
             // their links back), and the new one is kept pending.
             return yield* deploy.pipe(
               Effect.tapError(() =>
-                ssh.run(Unit.revertScript({ from: news.version, to: previous, sudo }), {
-                  timeoutMs: 600_000,
-                }).pipe(
-                  Effect.tap((result) =>
-                    Effect.logWarning(
-                      result.stdout.includes("reverted=")
-                        ? `The apps for sproutd ${news.version} failed on '${news.host}': it is back on sproutd ${previous}, with the apps it served. The next deploy switches to ${news.version} again.`
-                        : `The apps for sproutd ${news.version} failed on '${news.host}', which no longer runs it: nothing to go back from.`,
+                ssh
+                  .run(Unit.revertScript({ from: news.version, to: previous, sudo }), {
+                    timeoutMs: 600_000,
+                  })
+                  .pipe(
+                    Effect.tap((result) =>
+                      Effect.logWarning(
+                        result.stdout.includes("reverted=")
+                          ? `The apps for sproutd ${news.version} failed on '${news.host}': it is back on sproutd ${previous}, with the apps it served. The next deploy switches to ${news.version} again.`
+                          : `The apps for sproutd ${news.version} failed on '${news.host}', which no longer runs it: nothing to go back from.`,
+                      ),
+                    ),
+                    Effect.catch((error) =>
+                      Effect.logError(
+                        `The apps for sproutd ${news.version} failed on '${news.host}', and going back to sproutd ${previous} failed too: ${(error.stderr ?? error.message).trim().split("\n").at(-1)}`,
+                      ),
                     ),
                   ),
-                  Effect.catch((error) =>
-                    Effect.logError(
-                      `The apps for sproutd ${news.version} failed on '${news.host}', and going back to sproutd ${previous} failed too: ${(error.stderr ?? error.message).trim().split("\n").at(-1)}`,
-                    ),
-                  ),
-                ),
               ),
             );
           }),
@@ -309,7 +318,11 @@ export const AppsProvider = () =>
           privateKey: privateKeyOf(olds),
           hostKey: olds.hostKey ?? output?.hostKey,
           ownsBox: olds.ownsBox,
-        }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(localFailure("open SSH")(error))));
+        }).pipe(
+          Effect.catchTag("Hetzner.SshError", (error) =>
+            Effect.fail(localFailure("open SSH")(error)),
+          ),
+        );
         if (ssh === undefined) return;
         yield* Effect.ensuring(
           syncApps({

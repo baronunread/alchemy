@@ -156,9 +156,13 @@ const isNotAnsweringYet = (stderr: string) =>
  * Linux's ssh says `Connection timed out`, macOS's says `Operation timed out`.
  */
 export const reachabilityOf = (stderr: string): "gone" | "unreachable" | "other" =>
-  /Could not resolve hostname|Name or service not known|nodename nor servname provided/i.test(stderr)
+  /Could not resolve hostname|Name or service not known|nodename nor servname provided/i.test(
+    stderr,
+  )
     ? "gone"
-    : /No route to host|Network is unreachable|Connection timed out|Operation timed out/i.test(stderr)
+    : /No route to host|Network is unreachable|Connection timed out|Operation timed out/i.test(
+          stderr,
+        )
       ? "unreachable"
       : "other";
 
