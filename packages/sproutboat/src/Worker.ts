@@ -363,7 +363,10 @@ export const LiveWorkerProvider = () =>
           // MIN_COMPATIBILITY_DATE. Raising it changes what the Worker runs
           // under, so say so instead of doing it silently.
           const compatibility = compatibilityDateOf(getCompatibility(news).date);
-          if (compatibility.raisedFrom !== undefined) {
+          // Alchemy chooses its own default date; raising that is the provider
+          // matching the Cloud, not overriding what the stack asked for. A date
+          // the Worker declares is raised with a warning.
+          if (compatibility.raisedFrom !== undefined && news.compatibility?.date !== undefined) {
             yield* Effect.logWarning(
               `Worker "${id}" sets compatibility date ${compatibility.raisedFrom}, which Sproutboat Cloud refuses; it deploys as ${compatibility.date} instead. Set a date of ${MIN_COMPATIBILITY_DATE} or later to remove this warning.`,
             );
