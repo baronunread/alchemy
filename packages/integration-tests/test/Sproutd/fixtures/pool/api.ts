@@ -2,12 +2,13 @@ import * as Workerd from "@alchemy.run/workerd";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import Room from "../../../../../../examples/sproutd-rooms/src/room.ts";
+import Room from "../room.ts";
 import { Box } from "./box.ts";
 
 /**
  * The rooms example's Worker, unchanged but for its pool: the example's
- * `Room` Durable Object, on the fixture's SSH box instead of a Hetzner Server.
+ * `Room` Durable Object (copied to `../room.ts`), on the fixture's SSH box
+ * instead of a Hetzner Server.
  */
 export default class Api extends Workerd.Worker<Api>()(
   "Api",
