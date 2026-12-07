@@ -48,9 +48,10 @@ const SKIP = KEY_PATH === undefined;
 /** A port of its own, so a local sproutd or anything else on 8787 is left alone. */
 const PORT = 18_787;
 
-/** The release installed first, and the one it is upgraded to. */
+/** The release installed first, the one it is upgraded to, and one that crashes on start. */
 const V1 = "2026.12.1";
 const V2 = "2026.12.2";
+const BROKEN = "2026.12.3";
 
 const TAGS = ["local", "provider:sproutd"] as const;
 
@@ -135,14 +136,23 @@ const run = (bin: string, args: ReadonlyArray<string>) =>
     return stdout;
   }).pipe(Effect.scoped);
 
-/** Packs the stand-in release for `version` and hashes it. */
-const buildRelease = (input: { dir: string; version: string }) =>
+/** A release that exits on start, as a bad build would. */
+const BROKEN_SH = `#!/bin/sh
+echo "this release is broken" >&2
+exit 1
+`;
+
+/** Packs the stand-in release for `version` (or a broken one) and hashes it. */
+const buildRelease = (input: { dir: string; version: string; broken?: boolean }) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const stage = path.join(input.dir, `stage-${input.version}`);
     yield* fs.makeDirectory(stage, { recursive: true });
-    yield* fs.writeFileString(path.join(stage, "sproutd"), STANDIN_SH);
+    yield* fs.writeFileString(
+      path.join(stage, "sproutd"),
+      input.broken === true ? BROKEN_SH : STANDIN_SH,
+    );
     yield* fs.writeFileString(path.join(stage, "standin.ts"), STANDIN_TS);
     yield* fs.chmod(path.join(stage, "sproutd"), 0o755);
     const tarball = path.join(input.dir, `sproutd-${input.version}-linux-x64.tar.gz`);
@@ -175,6 +185,7 @@ const box = beforeAll(
     for (const version of [V1, V2]) {
       releases.set(version, yield* buildRelease({ dir, version }));
     }
+    releases.set(BROKEN, yield* buildRelease({ dir, version: BROKEN, broken: true }));
     const server = yield* Effect.sync(() =>
       Bun.serve({
         hostname: "127.0.0.1",
@@ -341,6 +352,101 @@ describe("Sproutd.Install unit", { tags: ["unit", "provider:sproutd"] }, () => {
       expect(Unit.probeHost("192.0.2.10:9000")).toEqual("192.0.2.10");
     }),
     { timeout: 30_000 },
+  );
+
+  test(
+    "confines the daemon for a box that is not ours, with no capability above port 1023",
+    Effect.sync(() => {
+      const unit = Unit.renderUnit({ version: V1, listen: "*:8787", extraPorts: [] });
+      for (const line of [
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ReadWritePaths=/var/lib/sproutd",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "PrivateDevices=yes",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectKernelLogs=yes",
+        "ProtectControlGroups=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        "SystemCallArchitectures=native",
+      ]) {
+        expect(unit).toContain(line);
+      }
+      expect(unit).toContain("CapabilityBoundingSet=\n");
+      expect(unit).toContain("AmbientCapabilities=\n");
+      const low = Unit.renderUnit({ version: V1, listen: "*:80", extraPorts: [] });
+      expect(low).toContain("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
+      expect(low).toContain("AmbientCapabilities=CAP_NET_BIND_SERVICE");
+    }),
+    { timeout: 30_000 },
+  );
+
+  test(
+    "refuses a listen address that is not one, so nothing reaches a shell or the unit",
+    Effect.sync(() => {
+      for (const ok of ["8787", "*:8787", "127.0.0.1:9000", "[::1]:9000", "box.example:443"]) {
+        expect(Unit.invalidListen(ok)).toBeUndefined();
+      }
+      for (const bad of [
+        "$(touch /tmp/rv-pwned):8787",
+        "127.0.0.1:8787\nSPROUTD_UNIT\ntouch /tmp/rv-heredoc-pwned",
+        "*:0",
+        "*:65536",
+        "host name:80",
+      ]) {
+        expect(Unit.invalidListen(bad)).toBeDefined();
+      }
+      expect(Unit.invalidCount("limits.memoryMb", "64")).toBeDefined();
+      expect(Unit.invalidCount("limits.memoryMb", 64)).toBeUndefined();
+    }),
+    { timeout: 30_000 },
+  );
+});
+
+describe("Sproutd.Install validation", { tags: ["local", "provider:sproutd"] }, () => {
+  test.provider(
+    "refuses a version named like an Object property with a ChecksumError, not a TypeError",
+    (stack) =>
+      Effect.gen(function* () {
+        yield* stack.destroy();
+        const exit = yield* stack
+          .deploy(
+            install({
+              host: "192.0.2.1",
+              privateKey: Redacted.make("unused"),
+              version: "constructor",
+            }),
+          )
+          .pipe(Effect.exit);
+        expectFailure(exit, "Sproutd.ChecksumError");
+        yield* stack.destroy();
+      }),
+    { timeout: 60_000 },
+  );
+
+  test.provider(
+    "refuses a listen address that would reach a shell, before connecting",
+    (stack) =>
+      Effect.gen(function* () {
+        yield* stack.destroy();
+        const exit = yield* stack
+          .deploy(
+            install({
+              host: "192.0.2.1",
+              privateKey: Redacted.make("unused"),
+              version: V1,
+              checksum: "0".repeat(64),
+              listen: "$(touch /tmp/rv-pwned):8787",
+            }),
+          )
+          .pipe(Effect.exit);
+        expectFailure(exit, "Sproutd.InstallFailed");
+        yield* stack.destroy();
+      }),
+    { timeout: 60_000 },
   );
 });
 
@@ -553,6 +659,75 @@ describe.sequential("Sproutd.Install over SSH", { tags: TAGS }, () => {
             ).pipe(Effect.ignore),
           ),
         );
+      }),
+    { tags: TAGS, timeout: 240_000 },
+  );
+
+  test.provider.skipIf(SKIP)(
+    "rolls a release that never answers /ready back, and the next deploy fixes it forward",
+    (stack) =>
+      Effect.gen(function* () {
+        const ctx = (yield* box) as Box;
+        yield* stack.destroy();
+        yield* withSsh(ctx.key, cleanBox);
+
+        yield* stack.deploy(install(props(ctx)));
+
+        // A release that crashes on start: the deploy fails, says it rolled
+        // back, and the last good release serves again.
+        const exit = yield* stack.deploy(install(propsOf(ctx, BROKEN))).pipe(Effect.exit);
+        expectFailure(exit, "Sproutd.InstallFailed");
+        const failure = Exit.isFailure(exit)
+          ? (Cause.squash(exit.cause) as { rolledBackTo?: string; message?: string })
+          : undefined;
+        expect(failure?.rolledBackTo).toEqual(V1);
+        expect(failure?.message ?? "").toContain(`Rolled back to sproutd ${V1}`);
+        const rolled = yield* withSsh(ctx.key, stateOf);
+        expect(rolled.current).toEqual(`/opt/sproutd/${V1}`);
+        expect(rolled.active).toEqual("active");
+        expect(rolled.ready).toEqual("ok");
+
+        // Fix forward: the start limit the crash loop hit does not block the
+        // next release, and the last good one is not pruned before it passes.
+        yield* stack.deploy(install(propsOf(ctx, V2)));
+        const fixed = yield* withSsh(ctx.key, stateOf);
+        expect(fixed.current).toEqual(`/opt/sproutd/${V2}`);
+        expect(fixed.ready).toEqual("ok");
+        const dirs = yield* withSsh(ctx.key, (ssh) => stdoutOf(ssh, "ls -1 /opt/sproutd"));
+        expect(dirs).toContain(V1);
+        expect(dirs).toContain(V2);
+        expect(dirs).not.toContain(BROKEN);
+
+        yield* stack.destroy();
+      }),
+    { tags: TAGS, timeout: 300_000 },
+  );
+
+  test.provider.skipIf(SKIP)(
+    "pins the host key on first contact and refuses a box that presents another",
+    (stack) =>
+      Effect.gen(function* () {
+        const ctx = (yield* box) as Box;
+        yield* stack.destroy();
+        yield* withSsh(ctx.key, cleanBox);
+
+        const first = yield* stack.deploy(install(props(ctx)));
+        const boxKeys = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, "cat /etc/ssh/ssh_host_*_key.pub"),
+        );
+        expect(first.install.hostKey.length).toBeGreaterThan(0);
+        expect(boxKeys).toContain(first.install.hostKey);
+
+        // A key that is not the box's: the deploy is refused before anything runs.
+        const other =
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ1dCB0aGlzIGlzIG5vdCB0aGUgYm94J3Mga2V5";
+        const exit = yield* stack
+          .deploy(install(props(ctx, { hostKey: other, retainData: false })))
+          .pipe(Effect.exit);
+        expectFailure(exit, "Sproutd.HostKeyMismatch");
+
+        yield* stack.deploy(install(props(ctx, { hostKey: first.install.hostKey })));
+        yield* stack.destroy();
       }),
     { tags: TAGS, timeout: 240_000 },
   );

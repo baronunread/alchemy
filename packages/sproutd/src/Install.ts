@@ -1,17 +1,17 @@
-import { type SshClient, openSshClient } from "@alchemy.run/hetzner/Ssh";
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import type * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
+import { type BoxSsh, openBoxSsh } from "./internal/BoxSsh.ts";
 import {
   ChecksumError,
+  HostKeyMismatch,
   InstallFailed,
   PrivilegeRequired,
   UnsupportedBox,
@@ -43,6 +43,14 @@ export interface InstallProps {
   user?: string;
   /** The user's private key, in PEM. */
   privateKey: Redacted.Redacted<string>;
+  /**
+   * The box's SSH host key, `"<type> <base64>"` as `ssh-keyscan` or
+   * `/etc/ssh/ssh_host_ed25519_key.pub` prints it. When it is unset, the key
+   * the box presents on the first deploy is recorded in this resource's state
+   * (trust on first use), and every later deploy and the delete refuse a box
+   * that presents another one with `Sproutd.HostKeyMismatch`.
+   */
+  hostKey?: string;
   /** The sproutd release to install, as a date version such as `"2026.12.22"`. */
   version: string;
   /**
@@ -85,6 +93,8 @@ export interface InstallAttributes {
   appsDir: string;
   /** The folder the apps' data is kept in. */
   dataDir: string;
+  /** The box's SSH host key, `"<type> <base64>"`: pinned for every later deploy and the delete. */
+  hostKey: string;
 }
 
 /** The resource type of {@link Install}. */
@@ -150,6 +160,11 @@ const sshFailure = (
     message: `${step} failed over SSH${error.stderr === undefined ? "" : `: ${tail(error.stderr, 3)}`}`,
   });
 
+/** How long one SSH step may take before its session is stopped. */
+const STEP_TIMEOUT_MS = 120_000;
+/** The install step: an unpack, a restart, `/ready`, and a rollback when it fails. */
+const INSTALL_TIMEOUT_MS = 600_000;
+
 /** The box's answers to {@link Unit.probeScript}. */
 interface BoxProbe {
   readonly uname: string;
@@ -157,14 +172,14 @@ interface BoxProbe {
 }
 
 /**
- * The box as the unit needs it: Linux x86_64 with systemd, `curl`, `sha256sum`
- * and `tar`, and an SSH user that is root or may `sudo -n`. Runs before
- * anything is written.
+ * The box as the unit needs it: Linux x86_64 with systemd, `curl`,
+ * `sha256sum`, `tar` and `flock`, and an SSH user that is root or may
+ * `sudo -n`. Runs before anything is written.
  */
-const probeBox = (ssh: SshClient, host: string, user: string) =>
+const probeBox = (ssh: BoxSsh, host: string, user: string) =>
   Effect.gen(function* () {
     const result = yield* ssh
-      .exec(Unit.probeScript())
+      .run(Unit.probeScript(), { timeoutMs: STEP_TIMEOUT_MS })
       .pipe(Effect.mapError((error) => sshFailure(error, "check the box")));
     const probe = valuesOf(result.stdout);
     if (probe.uname !== "Linux x86_64") {
@@ -186,14 +201,14 @@ const probeBox = (ssh: SshClient, host: string, user: string) =>
           `/run/systemd/system ${probe.systemd === "running" ? "exists" : "is missing"}).`,
       });
     }
-    const missing = ["curl", "sha256sum", "tar"].filter((tool) => probe[tool] !== "yes");
+    const missing = ["curl", "sha256sum", "tar", "flock"].filter((tool) => probe[tool] !== "yes");
     if (missing.length > 0) {
       return yield* new InstallFailed({
         host,
         step: "check the box",
         message:
-          `'${host}' is missing ${missing.join(", ")}, which the install needs to download ` +
-          `and verify the release. Install it, then deploy again.`,
+          `'${host}' is missing ${missing.join(", ")}, which the install needs to download, ` +
+          `verify and unpack the release one reconcile at a time. Install it, then deploy again.`,
       });
     }
     if (probe.privilege !== "root" && probe.privilege !== "sudo") {
@@ -210,12 +225,14 @@ const probeBox = (ssh: SshClient, host: string, user: string) =>
   });
 
 /**
- * The release, on the box and checked: downloaded once, verified before
- * anything else is written, unpacked into `/opt/sproutd/<version>`, and the
- * unit started or restarted only when its text or the live release changed.
+ * The release, on the box and checked: downloaded only when that version is
+ * not unpacked yet, verified before anything else is written (and again just
+ * before it is unpacked), and the unit started or restarted only when its
+ * text or the live release changed. A release that does not answer `/ready`
+ * is rolled back to the last one that did.
  */
 const reconcileBox = Effect.fn(function* (input: {
-  readonly ssh: SshClient;
+  readonly ssh: BoxSsh;
   readonly host: string;
   readonly user: string;
   readonly props: InstallProps;
@@ -228,36 +245,50 @@ const reconcileBox = Effect.fn(function* (input: {
 }) {
   const probe = yield* probeBox(input.ssh, input.host, input.user);
 
-  const download = yield* input.ssh.exec(Unit.downloadScript({ url: input.url })).pipe(
-    Effect.mapError(
-      (error) =>
-        new InstallFailed({
-          host: input.host,
-          step: "download",
-          message: `could not download ${input.url} on '${input.host}': ${tail(error.stderr ?? "", 3)}`,
-        }),
-    ),
-  );
-  const tarball = valuesOf(download.stdout);
-  const actual = tarball.sha256?.toLowerCase();
-  if (tarball.path === undefined || tarball.path.length === 0) {
-    return yield* new InstallFailed({
-      host: input.host,
-      step: "download",
-      message: `the download of ${input.url} on '${input.host}' reported no file`,
-    });
-  }
-  if (actual !== input.checksum) {
-    yield* input.ssh.exec(`rm -f ${Unit.quote(tarball.path)}`).pipe(Effect.ignore);
-    return yield* new ChecksumError({
-      artifact: "release",
-      version: input.version,
-      expected: input.checksum,
-      actual,
-      message:
-        `The sproutd ${input.version} tarball at ${input.url} has SHA-256 ` +
-        `'${actual ?? "unknown"}', not the pinned '${input.checksum}'. Nothing was installed.`,
-    });
+  const installed = yield* input.ssh
+    .run(Unit.installedScript({ version: input.version, checksum: input.checksum }), {
+      timeoutMs: STEP_TIMEOUT_MS,
+    })
+    .pipe(Effect.mapError((error) => sshFailure(error, "check the installed release")));
+
+  let tarballPath = "";
+  if (valuesOf(installed.stdout).installed !== "yes") {
+    const download = yield* input.ssh
+      .run(Unit.downloadScript({ url: input.url }), { timeoutMs: INSTALL_TIMEOUT_MS })
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new InstallFailed({
+              host: input.host,
+              step: "download",
+              message: `could not download ${input.url} on '${input.host}': ${tail(error.stderr ?? error.message, 3)}`,
+            }),
+        ),
+      );
+    const tarball = valuesOf(download.stdout);
+    const actual = tarball.sha256?.toLowerCase();
+    if (tarball.path === undefined || tarball.path.length === 0) {
+      return yield* new InstallFailed({
+        host: input.host,
+        step: "download",
+        message: `the download of ${input.url} on '${input.host}' reported no file`,
+      });
+    }
+    if (actual !== input.checksum) {
+      yield* input.ssh
+        .run(`rm -f ${Unit.quote(tarball.path)}`, { timeoutMs: STEP_TIMEOUT_MS })
+        .pipe(Effect.ignore);
+      return yield* new ChecksumError({
+        artifact: "release",
+        version: input.version,
+        expected: input.checksum,
+        actual,
+        message:
+          `The sproutd ${input.version} tarball at ${input.url} has SHA-256 ` +
+          `'${actual ?? "unknown"}', not the pinned '${input.checksum}'. Nothing was installed.`,
+      });
+    }
+    tarballPath = tarball.path;
   }
 
   const unit = Unit.renderUnit({
@@ -273,27 +304,45 @@ const reconcileBox = Effect.fn(function* (input: {
   });
 
   yield* input.ssh
-    .exec(
+    .run(
       Unit.installScript({
         version: input.version,
-        tarball: tarball.path,
+        tarball: tarballPath,
         checksum: input.checksum,
         unit,
         probeHost: Unit.probeHost(input.listen),
         port: input.port,
         sudo: probe.sudo,
       }),
+      { timeoutMs: INSTALL_TIMEOUT_MS },
     )
     .pipe(
-      Effect.mapError(
-        (error) =>
-          new InstallFailed({
-            host: input.host,
-            step: `install sproutd ${input.version}`,
-            journal: error.stderr === undefined ? undefined : tail(error.stderr, 30) || undefined,
-            message: `${error.stderr === undefined ? "the install failed over SSH" : tail(error.stderr, 3)}`,
-          }),
-      ),
+      Effect.mapError((error) => {
+        const stderr = error.stderr ?? "";
+        const said = valuesOf(stderr);
+        const rolledBackTo = said.rolled_back;
+        const rollbackFailed = said.rollback_failed;
+        const reason =
+          tail(
+            stderr
+              .split("\n")
+              .filter((line) => !/^(rolled_back|rollback_failed)=/.test(line))
+              .join("\n"),
+            1,
+          ) || error.message;
+        return new InstallFailed({
+          host: input.host,
+          step: `install sproutd ${input.version}`,
+          journal: stderr === "" ? undefined : tail(stderr, 30) || undefined,
+          rolledBackTo,
+          message:
+            rolledBackTo !== undefined
+              ? `${reason}. Rolled back to sproutd ${rolledBackTo}, the last release that answered /ready, which is serving again.`
+              : rollbackFailed !== undefined
+                ? `${reason}. Rolling back to sproutd ${rollbackFailed} failed too: the box is not serving.`
+                : reason,
+        });
+      }),
     );
 
   return {
@@ -301,8 +350,19 @@ const reconcileBox = Effect.fn(function* (input: {
     unitName: Unit.UNIT_NAME,
     appsDir: Unit.APPS_DIR,
     dataDir: Unit.DATA_DIR,
+    hostKey: input.ssh.hostKey,
   } satisfies InstallAttributes;
 });
+
+/** An SSH session failure as the install's typed error; a changed host key stays a `HostKeyMismatch`. */
+const openFailure = (host: string) => (error: { readonly _tag: string } & object) =>
+  error instanceof HostKeyMismatch ? error : sshFailure(error as { stderr?: string }, "connect");
+
+/** Whether `ssh`'s stderr says the box no longer exists or answers at all (not a refusal, a timeout of one step, or a key). */
+const boxIsGone = (stderr: string) =>
+  /Could not resolve hostname|Name or service not known|No route to host|Network is unreachable|Connection timed out/i.test(
+    stderr,
+  );
 
 /**
  * sproutd installed on a Linux x86-64 box over SSH, as a systemd unit that
@@ -314,6 +374,16 @@ const reconcileBox = Effect.fn(function* (input: {
  * The install checks that the SSH user is root or has passwordless `sudo`, and
  * that the release tarball's SHA-256 is the pinned one, before it writes
  * anything. It never manages the box's firewall or anything else on it.
+ *
+ * The box's SSH host key is checked on every connection: pass `hostKey`, or
+ * the key seen on the first deploy is kept in state and a box that presents
+ * another one is refused with `Sproutd.HostKeyMismatch`. A release that does
+ * not answer `/ready` is rolled back to the last one that did (its unit too),
+ * and the deploy fails with `InstallFailed` naming that release in
+ * `rolledBackTo`; the next deploy can fix it forward. The unit is hardened
+ * for a box that is not ours: it may write only `/var/lib/sproutd`, sees no
+ * home folders or devices, and holds no capability (only
+ * `CAP_NET_BIND_SERVICE` for a port below 1024).
  *
  * sproutd's open mode runs code you trust. It is not a sandbox.
  *
@@ -346,7 +416,7 @@ export const InstallProvider = () =>
   Provider.effect(
     Install,
     Effect.gen(function* () {
-      // The services `openSshClient` needs, taken once when the provider is
+      // The services the SSH session needs, taken once when the provider is
       // built: the lifecycle operations then require nothing themselves, and
       // the layer requires the stack's own services (as every provider does).
       const context = yield* Effect.context<
@@ -357,38 +427,50 @@ export const InstallProvider = () =>
         | Scope.Scope
       >();
 
-      const reconcile = Effect.fn(function* ({ news }: ReconcileInput) {
+      const reconcile = Effect.fn(function* ({ news, output }: ReconcileInput) {
         const host = news.host;
         const version = news.version;
+        const refuse = (message: string) => new InstallFailed({ host, step: "validate", message });
         if (!VERSION.test(version)) {
-          return yield* new InstallFailed({
-            host,
-            step: "validate",
-            message:
-              `'${version}' is not a sproutd release version: use the release's date, ` +
+          return yield* refuse(
+            `'${version}' is not a sproutd release version: use the release's date, ` +
               `such as "2026.12.22".`,
-          });
+          );
         }
         const listen = news.listen ?? DEFAULT_LISTEN;
+        const badListen = Unit.invalidListen(listen);
+        if (badListen !== undefined) return yield* refuse(badListen);
+        for (const [name, value] of [
+          ["limits.memoryMb", news.limits?.memoryMb],
+          ["limits.cpuMs", news.limits?.cpuMs],
+          ["limits.wallMs", news.limits?.wallMs],
+          ["limits.reapMs", news.limits?.reapMs],
+          ["shutdownDelayMs", news.shutdownDelayMs],
+        ] as const) {
+          const bad = Unit.invalidCount(name, value);
+          if (bad !== undefined) return yield* refuse(bad);
+        }
+        if (news.experimental !== undefined && typeof news.experimental !== "boolean") {
+          return yield* refuse(
+            `experimental is ${JSON.stringify(news.experimental)}, not a boolean.`,
+          );
+        }
         const port = Unit.listenPort(listen);
         const extraPorts = news.extraPorts ?? [];
         for (const extra of extraPorts) {
           if (!Number.isInteger(extra) || extra < 1 || extra > 65_535) {
-            return yield* new InstallFailed({
-              host,
-              step: "validate",
-              message: `extraPorts holds ${extra}, which is not a TCP port.`,
-            });
+            return yield* refuse(`extraPorts holds ${extra}, which is not a TCP port.`);
           }
         }
         if (extraPorts.includes(port)) {
-          return yield* new InstallFailed({
-            host,
-            step: "validate",
-            message: `extraPorts holds ${port}, which \`listen\` ('${listen}') already uses.`,
-          });
+          return yield* refuse(
+            `extraPorts holds ${port}, which \`listen\` ('${listen}') already uses.`,
+          );
         }
-        const pinned = (news.checksum ?? SPROUTD_CHECKSUMS[version])?.toLowerCase();
+        const pinned = (
+          news.checksum ??
+          (Object.hasOwn(SPROUTD_CHECKSUMS, version) ? SPROUTD_CHECKSUMS[version] : undefined)
+        )?.toLowerCase();
         if (pinned === undefined) {
           return yield* new ChecksumError({
             artifact: "release",
@@ -408,11 +490,13 @@ export const InstallProvider = () =>
         }
         const url = news.source ?? Unit.releaseUrl(version);
         const user = userOf(news);
-        const ssh = yield* openSshClient({
+        // An explicit key wins; otherwise the one recorded on the first deploy.
+        const ssh = yield* openBoxSsh({
           host,
           user,
           privateKey: privateKeyOf(news),
-        });
+          hostKey: news.hostKey ?? output?.hostKey,
+        }).pipe(Effect.mapError(openFailure(host)));
         return yield* Effect.ensuring(
           reconcileBox({
             ssh,
@@ -430,23 +514,34 @@ export const InstallProvider = () =>
         );
       });
 
-      // A delete of an install that is already gone is not an error: a box
-      // that no longer answers SSH has nothing left to remove.
-      const remove = Effect.fn(function* ({ olds }: DeleteInput) {
+      // A delete removes the install, or fails: a box that answers but cannot
+      // be cleaned (a changed host key, a refused login, a failed script) keeps
+      // its state row, so sproutd is never left running unseen. Only a box
+      // that no longer resolves or answers at all counts as already gone.
+      const remove = Effect.fn(function* ({ olds, output }: DeleteInput) {
         const props = olds as InstallProps | undefined;
         if (props === undefined) return;
         const host = props.host;
         const user = userOf(props);
-        const ssh = yield* openSshClient({
+        const opened = yield* openBoxSsh({
           host,
           user,
           privateKey: privateKeyOf(props),
-        });
+          hostKey: props.hostKey ?? output?.hostKey,
+        }).pipe(Effect.result);
+        if (opened._tag === "Failure") {
+          const error = opened.failure;
+          if (error instanceof HostKeyMismatch) return yield* error;
+          if (boxIsGone(error.stderr ?? error.message)) return;
+          return yield* sshFailure(error, "connect");
+        }
+        const ssh = opened.success;
         return yield* Effect.ensuring(
           Effect.gen(function* () {
-            const probe = yield* ssh.exec(Unit.probeScript()).pipe(Effect.option);
-            if (Option.isNone(probe)) return;
-            const values = valuesOf(probe.value.stdout);
+            const probe = yield* ssh
+              .run(Unit.probeScript(), { timeoutMs: STEP_TIMEOUT_MS })
+              .pipe(Effect.mapError((error) => sshFailure(error, "check the box")));
+            const values = valuesOf(probe.stdout);
             if (values.privilege !== "root" && values.privilege !== "sudo") {
               return yield* new PrivilegeRequired({
                 host,
@@ -457,19 +552,14 @@ export const InstallProvider = () =>
               });
             }
             yield* ssh
-              .exec(
+              .run(
                 Unit.deleteScript({
                   retainData: props.retainData ?? true,
                   sudo: values.privilege === "sudo",
                 }),
+                { timeoutMs: STEP_TIMEOUT_MS },
               )
-              .pipe(
-                Effect.catch((error) =>
-                  error.code === 255
-                    ? Effect.void
-                    : Effect.fail(sshFailure(error, "delete sproutd")),
-                ),
-              );
+              .pipe(Effect.mapError((error) => sshFailure(error, "delete sproutd")));
           }),
           ssh.close,
         );
