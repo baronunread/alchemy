@@ -25,4 +25,5 @@ export const Box = SproutdSsh.Host("Box", {
   },
   kit: optional(process.env.SPROUTD_POOL_KIT, process.env.SPROUTD_POOL_KIT_SHA256),
   reapMs: 5_000,
+  ...(process.env.SPROUTD_POOL_COMPILE === "box" ? { compile: "box" as const } : {}),
 });
