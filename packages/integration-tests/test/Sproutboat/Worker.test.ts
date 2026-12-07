@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as path from "pathe";
-import { appDomain, fromEnv, liveApp } from "./Env.ts";
+import { appUrl, fromEnv, liveApp } from "./Env.ts";
 import { fetchUntil } from "./Http.ts";
 
 const { test } = Test.make({ providers: Sproutboat.providers() });
@@ -19,8 +19,6 @@ const tags = ["provider:sproutboat", "provider:sproutboat:worker", "live"];
 // Credentials come from the environment only (see Env.ts); without them the
 // suite skips instead of falling back to a profile.
 const live = test.provider.skipIf(!fromEnv);
-
-const appUrl = new RegExp(`^https://[a-z0-9-]+\\.${appDomain.replaceAll(".", "\\.")}$`);
 
 const generationOf = (project: string) =>
   Api.getApp({ project }).pipe(Effect.map((app) => app.record_generation));
@@ -49,7 +47,7 @@ live(
             );
 
           const created = yield* deploy({ greeting: "hello", token: "s3cret-value" });
-          expect(created.url).toMatch(appUrl);
+          expect(created.url).toEqual(appUrl(app.name));
           expect(created.workerName).toEqual(app.name);
 
           const body = yield* fetchUntil(created.url!, (text) => text.includes('"hello"'));
