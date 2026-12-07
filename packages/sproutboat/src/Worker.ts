@@ -14,11 +14,10 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
+import { DeleteTimeout, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import {
-  DeleteTimeout,
   deployBundle,
   waitUntilApplied,
-  WrongTeam,
   type BundleMetadata,
   type Module,
 } from "./internal/Deploy.ts";
@@ -30,7 +29,6 @@ import {
   MIN_COMPATIBILITY_DATE,
   moduleType,
   toAppName,
-  UnsupportedWorkerConfig,
 } from "./Metadata.ts";
 
 type WorkerProps = Worker["Props"];

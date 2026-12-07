@@ -1,5 +1,4 @@
 import type { WorkerBinding } from "@alchemy.run/cloudflare/Workers/WorkerBinding";
-import * as Data from "effect/Data";
 import * as Redacted from "effect/Redacted";
 
 /**
@@ -21,10 +20,6 @@ export const SUPPORTED_BINDING_TYPES: ReadonlySet<string> = new Set([
   "secret_text",
   "json",
 ]);
-
-export class UnsupportedWorkerConfig extends Data.TaggedError("SproutboatUnsupportedWorkerConfig")<{
-  readonly message: string;
-}> {}
 
 /** Oldest compatibility date Sproutboat Cloud accepts for an Alchemy (Effect) Worker bundle. */
 export const MIN_COMPATIBILITY_DATE = "2026-11-18";
