@@ -50,6 +50,12 @@ const alchemy = (command: "deploy" | "destroy", env: Record<string, string> = {}
     return { ...result, seconds: Math.round((performance.now() - started) / 1000) };
   });
 
+/** Fail with the end of the CLI's output when a deploy or destroy that must pass did not. */
+const succeeded = (result: { status: number | null; stdout: string; stderr: string }, what: string) =>
+  result.status === 0
+    ? Effect.void
+    : Effect.die(new Error(`${what} failed:\n${`${result.stdout}\n${result.stderr}`.slice(-4000)}`));
+
 /** List one kind of Hetzner resource carrying the fixture's label. */
 const listLabelled = (kind: "servers" | "firewalls" | "ssh_keys" | "primary_ips") =>
   Effect.promise(async () => {
@@ -187,7 +193,7 @@ describe.sequential("sproutd pool on a Hetzner Server", () => {
       expect(yield* listLabelled("servers")).toEqual([]);
 
       const first = yield* alchemy("deploy");
-      expect(first.status, first.stderr.slice(-3000)).toBe(0);
+      yield* succeeded(first, "the first deploy");
       yield* Effect.log(`first deploy: ${first.seconds} s`);
 
       const servers = yield* listLabelled("servers");
@@ -238,7 +244,7 @@ describe.sequential("sproutd pool on a Hetzner Server", () => {
       yield* Effect.log(
         `redeploy: ${second.seconds} s; load: ${counts.ok} ok, ${counts.failed} failed [${counts.failures}]`,
       );
-      expect(second.status, second.stderr.slice(-3000)).toBe(0);
+      yield* succeeded(second, "the redeploy");
       expect(counts.ok, `the load loop ran: ${counts.ok}/${counts.failed}`).toBeGreaterThan(20);
       expect(counts.failed, `failed requests during the redeploy: ${counts.failures}`).toBe(0);
       expect(yield* curl(ip, HELLO, "/")).toBe("hej from sproutd\n\n200");
@@ -277,7 +283,7 @@ describe.sequential("sproutd pool on a Hetzner Server", () => {
 
       const gone = yield* alchemy("destroy", { SPROUTD_POOL_MIGRATIONS: "v2" });
       yield* Effect.log(`destroy: ${gone.seconds} s`);
-      expect(gone.status, gone.stderr.slice(-3000)).toBe(0);
+      yield* succeeded(gone, "the destroy");
       const left = yield* Effect.all({
         servers: listLabelled("servers"),
         firewalls: listLabelled("firewalls"),
