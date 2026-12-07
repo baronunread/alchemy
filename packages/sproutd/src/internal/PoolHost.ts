@@ -106,6 +106,13 @@ export interface SproutdBox {
   readonly user: string;
   /** The user's private key. */
   readonly privateKey: Input<Redacted.Redacted<string>>;
+  /**
+   * The box's SSH host key, `"<type> <base64>"`, when its host knows it. A box
+   * a host creates has none until it is first reached: `Sproutd.Install`
+   * records the key on that first deploy (trust on first use), and the apps
+   * and the delete hold to it.
+   */
+  readonly hostKey?: Input<string> | undefined;
 }
 
 /** Refuse the settings sproutd cannot honour, before anything is created. */
@@ -141,10 +148,15 @@ export const checkWorkers = (workers: ReadonlyArray<WorkerDescription>) =>
   Effect.gen(function* () {
     yield* checkPool(workers);
     let experimental = false;
+    const warnings = new Set<string>();
     for (const worker of workers) {
       const output = yield* toWrangler(worker, { port: worker.port, mainPath: "./index.js" });
       experimental ||= output.experimental;
+      for (const warning of output.warnings) warnings.add(warning);
     }
+    // What sproutd serves differently from Cloudflare is not a refusal: the
+    // deploy goes on, and says so at plan and at apply.
+    for (const warning of warnings) yield* Effect.logWarning(warning);
     return experimental;
   }).pipe(Effect.orDie);
 
@@ -247,12 +259,16 @@ export const makeSproutdPool = <Req = never>(options: {
             ...installProps(options.settings, box),
             host: box.host as unknown as string,
             privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
+            ...(box.hostKey === undefined ? {} : { hostKey: box.hostKey as unknown as string }),
             experimental: experimental as unknown as boolean,
           });
           yield* Apps(`${options.id}Apps`, {
             host: box.host as unknown as string,
             user: box.user,
             privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
+            // The key the host pins, else the one the install recorded, so the
+            // apps are shipped to the box that was installed on and to no other.
+            hostKey: (box.hostKey ?? install.hostKey) as unknown as string,
             // The install's own version, not the setting: a new version waits
             // for the install to switch, and the apps are compiled for it.
             version: install.version,

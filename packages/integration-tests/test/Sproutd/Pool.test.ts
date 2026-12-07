@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import { readFileSync } from "node:fs";
 import * as Sproutd from "@alchemy.run/sproutd";
 import {
   admits,
@@ -178,6 +179,48 @@ const curl = (name: string, path: string, args: string[] = []) =>
       ).stdout,
   );
 
+/** Replace the box's SSH host keys, keeping the old ones to put back. */
+const ROTATE_HOST_KEYS = [
+  "set -eu",
+  "sudo -n mkdir -p /var/tmp/sproutd-hostkeys",
+  "sudo -n cp -p /etc/ssh/ssh_host_* /var/tmp/sproutd-hostkeys/",
+  "sudo -n rm -f /etc/ssh/ssh_host_*",
+  "sudo -n ssh-keygen -A >/dev/null",
+  "sudo -n systemctl restart ssh",
+  "sleep 2",
+].join("\n");
+
+/** Put the box's own SSH host keys back. */
+const RESTORE_HOST_KEYS = [
+  "set -eu",
+  "sudo -n sh -c 'rm -f /etc/ssh/ssh_host_* && cp -p /var/tmp/sproutd-hostkeys/ssh_host_* /etc/ssh/ && rm -rf /var/tmp/sproutd-hostkeys'",
+  "sudo -n systemctl restart ssh",
+  "sleep 2",
+].join("\n");
+
+/** Request an app in a loop on this box, counting answers that are not 200. */
+const startLoad = (name: string) => {
+  const dir = NodeChildProcess.spawnSync("mktemp", ["-d"], { encoding: "utf8" }).stdout.trim();
+  const file = `${dir}/counts`;
+  const loop = [
+    "ok=0; failed=0",
+    "while :; do",
+    `  c=$(curl -s -o /dev/null -m 5 -w '%{http_code}' -H 'host: ${name}.localhost' http://127.0.0.1:8787/ || true)`,
+    '  if [ "$c" = 200 ]; then ok=$((ok+1)); else failed=$((failed+1)); fi',
+    `  echo "$ok $failed" > ${file}`,
+    "  sleep 0.05",
+    "done",
+  ].join("\n");
+  const child = NodeChildProcess.spawn("sh", ["-c", loop], { stdio: "ignore" });
+  return {
+    stop: () => {
+      child.kill();
+      const [ok, failed] = (readFileSync(file, "utf8").trim() || "0 0").split(" ").map(Number);
+      return { ok: ok!, failed: failed! };
+    },
+  };
+};
+
 describe.sequential("sproutd pool on a box over SSH", () => {
   test.skipIf(!BOX)(
     "deploys the rooms example and a plain Worker, redeploys, and destroys",
@@ -203,18 +246,59 @@ describe.sequential("sproutd pool on a box over SSH", () => {
       expect(yield* curl(CATALOG, "/items")).toBe('{"items":1}\n200');
       expect(yield* curl(CATALOG, "/history")).toBe('["0001_items.sql"]\n200');
 
-      // A change to one Worker redeploys it while the other keeps serving.
+      // A change to one Worker redeploys it while the other keeps serving,
+      // and a request loop against it sees no failed request meanwhile.
+      const load = startLoad(HELLO);
       const second = yield* alchemy("deploy", {
         SPROUTD_POOL_GREETING: "hej",
         SPROUTD_POOL_MIGRATIONS: "v2",
       });
+      const counts = load.stop();
       expect(second.status, second.stderr.slice(-2000)).toBe(0);
+      expect(counts.ok, `the load loop ran: ${counts.ok}/${counts.failed}`).toBeGreaterThan(20);
+      expect(counts.failed, `failed requests during the redeploy: ${counts.failed}`).toBe(0);
       expect(yield* curl(HELLO, "/")).toBe("hej from sproutd\n\n200");
       expect(yield* curl(API, "/rooms/a6")).toContain('"text":"hi"');
       // Only the new migration ran: the first one, and the row, are untouched.
       expect(yield* curl(CATALOG, "/tables")).toBe('["d1_migrations","items","tags"]\n200');
       expect(yield* curl(CATALOG, "/items")).toBe('{"items":1}\n200');
       expect(yield* curl(CATALOG, "/history")).toBe('["0001_items.sql","0002_tags.sql"]\n200');
+
+      // The box's host key is checked on every deploy. A pinned key the box
+      // does not present is refused before anything runs on it...
+      const bogus = NodeChildProcess.spawnSync(
+        "sh",
+        [
+          "-c",
+          'd=$(mktemp -d) && ssh-keygen -q -t ed25519 -N "" -f "$d/k" && cut -d" " -f1,2 "$d/k.pub"; rm -rf "$d"',
+        ],
+        { encoding: "utf8" },
+      ).stdout.trim();
+      expect(bogus).toMatch(/^ssh-ed25519 /);
+      const pinned = yield* alchemy("deploy", {
+        SPROUTD_POOL_GREETING: "nope",
+        SPROUTD_POOL_MIGRATIONS: "v2",
+        SPROUTD_POOL_HOSTKEY: bogus,
+      });
+      expect(pinned.status).not.toBe(0);
+      expect(`${pinned.stdout}${pinned.stderr}`).toContain("HostKeyMismatch");
+      expect(yield* curl(HELLO, "/")).toBe("hej from sproutd\n\n200");
+      // ...and so is a box whose key changed since the first deploy recorded it.
+      const rotated = NodeChildProcess.spawnSync("sh", ["-c", ROTATE_HOST_KEYS], {
+        encoding: "utf8",
+      });
+      expect(rotated.status, rotated.stderr).toBe(0);
+      const changed = yield* alchemy("deploy", {
+        SPROUTD_POOL_GREETING: "nope",
+        SPROUTD_POOL_MIGRATIONS: "v2",
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => NodeChildProcess.spawnSync("sh", ["-c", RESTORE_HOST_KEYS])),
+        ),
+      );
+      expect(changed.status).not.toBe(0);
+      expect(`${changed.stdout}${changed.stderr}`).toContain("HostKeyMismatch");
+      expect(yield* curl(HELLO, "/")).toBe("hej from sproutd\n\n200");
 
       const gone = yield* alchemy("destroy", { SPROUTD_POOL_MIGRATIONS: "v2" });
       expect(gone.status, gone.stderr.slice(-2000)).toBe(0);

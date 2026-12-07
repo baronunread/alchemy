@@ -14,6 +14,10 @@ const optional = (source: string | undefined, checksum: string | undefined) =>
 export const Box = SproutdSsh.Host("Box", {
   host: process.env.SPROUTD_POOL_HOST ?? "203.0.113.10",
   user: process.env.SPROUTD_POOL_USER ?? "root",
+  // A pinned host key, to check the pool refuses a box that presents another one.
+  ...(process.env.SPROUTD_POOL_HOSTKEY === undefined
+    ? {}
+    : { hostKey: process.env.SPROUTD_POOL_HOSTKEY }),
   privateKey: Redacted.make(keyPath === undefined ? "unused" : readFileSync(keyPath, "utf8")),
   version: process.env.SPROUTD_POOL_VERSION ?? "2026.12.22",
   release: {

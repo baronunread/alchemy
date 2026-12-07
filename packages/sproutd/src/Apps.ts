@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { openSshClient, type SshClient } from "@alchemy.run/hetzner";
 import type { WorkerDescription } from "@alchemy.run/workerd";
 import { dotAlchemyDirectory } from "alchemy/AlchemyContext";
 import { isResolved } from "alchemy/Diff";
@@ -14,12 +13,14 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import { syncApps, type AppToSync } from "./internal/AppsSync.ts";
+import { type BoxSsh, openBoxSsh } from "./internal/BoxSsh.ts";
 import { bundleWorker, writeBundle } from "./internal/Bundle.ts";
 import { compileOnBox, compileWorker } from "./internal/Compile.ts";
 import {
   AppsSyncFailed,
   ChecksumError,
   CompileFailed,
+  HostKeyMismatch,
   KitHostUnsupported,
   MigrationFailed,
   WorkerFeatureRefused,
@@ -51,6 +52,15 @@ export interface AppsProps {
   user?: string;
   /** The user's private key, in PEM. */
   privateKey: Redacted.Redacted<string>;
+  /**
+   * The box's SSH host key, `"<type> <base64>"`: pass the one
+   * `Sproutd.Install` reports as `hostKey`, which it pinned or recorded on
+   * first contact. A box that presents another key is refused with
+   * `Sproutd.HostKeyMismatch` before anything runs on it. When it is unset,
+   * the first connection records the key (trust on first use) and the rest of
+   * the deploy holds to it.
+   */
+  hostKey?: string;
   /** The sproutd release the box runs: the version of the kit the apps are compiled with. */
   version: string;
   /** The folder `sproutd serve` watches, as `Sproutd.Install` reports it. */
@@ -74,6 +84,8 @@ export interface AppsAttributes {
   apps: Record<string, string>;
   /** A hash of every app's inputs: a change to any of them redeploys. */
   hash: string;
+  /** The box's SSH host key the deploy held to, `"<type> <base64>"`. */
+  hostKey: string;
 }
 
 /** The resource type of {@link Apps}. */
@@ -250,12 +262,7 @@ const localFailure = (step: string) => (cause: { readonly message: string }) =>
   new AppsSyncFailed({ host: "localhost", step, message: `${step} failed: ${cause.message}` });
 
 /** Put the release's kit on the box under the SSH user's cache, and resolve to its folder. */
-const ensureKitOnBox = (
-  ssh: SshClient,
-  host: string,
-  version: string,
-  kit: KitSource | undefined,
-) =>
+const ensureKitOnBox = (ssh: BoxSsh, host: string, version: string, kit: KitSource | undefined) =>
   Effect.gen(function* () {
     const url = kit?.source ?? kitReleaseUrl(version);
     const checksum = (kit?.checksum ?? KIT_CHECKSUMS[version])?.toLowerCase();
@@ -354,17 +361,28 @@ export const AppsProvider = () =>
           return { root, built, hash };
         });
 
-      const reconcile = Effect.fn(function* ({ news }: { news: AppsProps }) {
+      const reconcile = Effect.fn(function* ({
+        news,
+        output,
+      }: {
+        news: AppsProps;
+        output: AppsAttributes | undefined;
+      }) {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const { root, built, hash } = yield* buildAll(news).pipe(
           Effect.catchTag("PlatformError", (cause) => Effect.fail(localFailure("bundle")(cause))),
         );
-        const ssh = yield* openSshClient({
+        const ssh = yield* openBoxSsh({
           host: news.host,
           user: userOf(news),
           privateKey: privateKeyOf(news),
-        }).pipe(Effect.mapError(localFailure("open SSH")));
+          hostKey: news.hostKey ?? output?.hostKey,
+        }).pipe(
+          Effect.mapError((error) =>
+            error instanceof HostKeyMismatch ? error : localFailure("open SSH")(error),
+          ),
+        );
         return yield* Effect.ensuring(
           Effect.gen(function* () {
             const box = news.compile === "box";
@@ -426,6 +444,7 @@ export const AppsProvider = () =>
             return {
               apps: Object.fromEntries(built.map((app) => [app.worker.name, app.hash])),
               hash,
+              hostKey: ssh.hostKey,
             } satisfies AppsAttributes;
           }),
           ssh.close,
@@ -435,23 +454,36 @@ export const AppsProvider = () =>
       // Deleting removes every app of the pool from the watched folder. A box
       // that no longer answers SSH, or no longer runs sproutd, has nothing
       // left to remove.
-      const remove = Effect.fn(function* ({ olds }: { olds: AppsProps | undefined }) {
+      const remove = Effect.fn(function* ({
+        olds,
+        output,
+      }: {
+        olds: AppsProps | undefined;
+        output: AppsAttributes | undefined;
+      }) {
         if (olds === undefined) return;
-        const ssh = yield* openSshClient({
+        const opened = yield* openBoxSsh({
           host: olds.host,
           user: userOf(olds),
           privateKey: privateKeyOf(olds),
-        }).pipe(Effect.option);
-        if (ssh._tag === "None") return;
+          hostKey: olds.hostKey ?? output?.hostKey,
+        }).pipe(Effect.result);
+        if (opened._tag === "Failure") {
+          // A box that presents another key keeps its apps and its state row;
+          // one that no longer answers has nothing left to remove.
+          if (opened.failure instanceof HostKeyMismatch) return yield* opened.failure;
+          return;
+        }
+        const ssh = opened.success;
         yield* Effect.ensuring(
           syncApps({
-            ssh: ssh.value,
+            ssh,
             appsDir: olds.appsDir,
             releasesDir: RELEASES_DIR,
             apps: [],
             removeMissing: true,
           }).pipe(Effect.ignore),
-          ssh.value.close,
+          ssh.close,
         );
       });
 
@@ -470,11 +502,15 @@ export const AppsProvider = () =>
           return hash === output.hash ? undefined : ({ action: "update" } as const);
         }),
         reconcile: (input) =>
-          reconcile({ news: input.news as AppsProps }).pipe(Effect.provideContext(context)),
+          reconcile({
+            news: input.news as AppsProps,
+            output: input.output as AppsAttributes | undefined,
+          }).pipe(Effect.provideContext(context)),
         delete: (input) =>
-          remove({ olds: input.olds as AppsProps | undefined }).pipe(
-            Effect.provideContext(context),
-          ),
+          remove({
+            olds: input.olds as AppsProps | undefined,
+            output: input.output as AppsAttributes | undefined,
+          }).pipe(Effect.provideContext(context)),
       });
     }),
   );
