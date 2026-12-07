@@ -18,9 +18,9 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as http from "node:http";
-import { openSshClient } from "@alchemy.run/hetzner";
 import type { SshClient } from "@alchemy.run/hetzner";
 import { syncApps } from "@alchemy.run/sproutd/internal/AppsSync";
+import { openBoxSsh } from "@alchemy.run/sproutd/internal/BoxSsh";
 import { expect, it } from "@alchemy.run/test";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -143,7 +143,7 @@ it.live.skipIf(!box)(
       const releasesDir = path.join(scratch, "releases");
       yield* fs.makeDirectory(src, { recursive: true });
 
-      const ssh = yield* openSshClient({
+      const ssh = yield* openBoxSsh({
         host: "127.0.0.1",
         user: config.user,
         privateKey: yield* fs.readFileString(config.keyPath),
@@ -253,11 +253,12 @@ it.live.skipIf(!box)(
           `test -z "$(find '${appsDir}' -mindepth 1 -maxdepth 1 ! -type l)" || ` +
             `{ echo "a non-symlink is in the watched folder"; find '${appsDir}' -mindepth 1 -maxdepth 1; exit 1; }`,
         );
+        // The daemon reads the release and nobody else can; it cannot rewrite it.
         const modes = yield* ssh.exec(
-          `stat -c '%a %n' '${appsDir}/sync-api/secrets.env' '${appsDir}/sync-api/module.so'`,
+          `sudo -n stat -c '%a %U:%G %n' '${appsDir}/sync-api/secrets.env' '${appsDir}/sync-api/module.so'`,
         );
-        expect(modes.stdout).toContain("600 ");
-        expect(modes.stdout).toContain("644 ");
+        expect(modes.stdout).toContain("440 root:sproutd ");
+        expect(modes.stdout).toContain("640 root:sproutd ");
 
         // ---- 2. a second sync with no change uploads nothing ----
         const releasesBefore = (yield* ssh.exec(`ls -1A '${releasesDir}'`)).stdout;
@@ -340,6 +341,103 @@ it.live.skipIf(!box)(
         // The module did not change: the same app, the same version.
         expect((yield* get(port, "sync-api.test", "/")).body).toBe(versions.at(-1));
 
+        // ---- 4b. an asset name a shell would run is sent as a name, never run ----
+        const marker = "apps-sync-pwned";
+        yield* ssh.exec(`rm -f "$HOME/${marker}" '/${marker}' '${releasesDir}/${marker}'`);
+        const evil = path.join(src, "sync-web", "assets", `$(touch ${marker})`);
+        yield* fs.makeDirectory(evil, { recursive: true });
+        yield* fs.writeFileString(path.join(evil, "x.txt"), "asset\n");
+        yield* fs.writeFileString(
+          path.join(src, "sync-web", "assets", "`touch " + marker + "`.txt"),
+          "asset\n",
+        );
+        const withAssets = yield* sync({
+          apps: [appOf("sync-api", 21001, secretB), appOf("sync-web", 21002)],
+        });
+        expect(withAssets.deployed).toEqual(["sync-web"]);
+        const literal = yield* ssh.exec(
+          `sudo -n test -f '${appsDir}/sync-web/assets/$(touch ${marker})/x.txt' && echo literal`,
+        );
+        expect(literal.stdout.trim()).toBe("literal");
+        const pwned = yield* ssh.exec(
+          `sudo -n sh -c 'ls "$HOME/${marker}" "/${marker}" "${releasesDir}/${marker}" /root/${marker} 2>/dev/null || true'; ls "$HOME/${marker}" 2>/dev/null || true`,
+        );
+        expect(pwned.stdout.trim()).toBe("");
+
+        // ---- 4c. secrets.env is never readable by others, not even mid-sync ----
+        // A watcher on the box lists every secrets.env (and staging folder) it
+        // sees with a group/other bit beyond the final root:sproutd 0440.
+        const seen = path.join(scratch, "seen.txt");
+        const stop = path.join(scratch, "seen.stop");
+        const watcher = NodeChildProcess.spawn(
+          "sudo",
+          [
+            "-n",
+            "sh",
+            "-c",
+            `: > '${seen}'; while [ ! -e '${stop}' ]; do find '${releasesDir}' \\( -name secrets.env -perm /0004 \\) -o \\( -name 'secrets.env' ! -group sproutd -perm /0044 \\) -o \\( -name '.staging-*' -perm /0077 \\) 2>/dev/null >> '${seen}'; done`,
+          ],
+          { stdio: "ignore" },
+        );
+        yield* sync({
+          apps: [appOf("sync-api", 21001, "s3cr3t-value-c3"), appOf("sync-web", 21002)],
+        }).pipe(
+          // The watcher stops itself when the stop file appears (no signals to guess at).
+          Effect.ensuring(
+            fs.writeFileString(stop, "").pipe(
+              Effect.andThen(
+                Effect.sync(() => watcher.exitCode !== null).pipe(
+                  Effect.repeat({
+                    schedule: Schedule.spaced(Duration.millis(100)),
+                    until: (done) => done,
+                    times: 50,
+                  }),
+                ),
+              ),
+              Effect.ignore,
+            ),
+          ),
+        );
+        const exposed = (yield* ssh.exec(`cat '${seen}' 2>/dev/null || true`)).stdout.trim();
+        expect(exposed).toBe("");
+
+        // ---- 4d. a deploy the box refuses is rolled back, and a retry checks again ----
+        const goodRelease = (yield* ssh.exec(`readlink '${appsDir}/sync-web'`)).stdout.trim();
+        const badDir = path.join(src, "sync-web");
+        yield* fs.writeFileString(path.join(badDir, "module.so"), "sync-web broken\n");
+        // A field sproutd does not know: the app is refused, the old one keeps serving.
+        yield* fs.writeFileString(
+          path.join(badDir, "wrangler.jsonc"),
+          `${JSON.stringify({ name: "sync-web", routes: ["sync-web.test/*"], compatability_date: "2026-01-01" })}\n`,
+        );
+        const badSync = (timeoutMs: number) =>
+          syncApps({
+            ssh,
+            appsDir,
+            releasesDir,
+            apps: [appOf("sync-api", 21001, "s3cr3t-value-c3"), appOf("sync-web", 21002)],
+            removeMissing: false,
+            host: "127.0.0.1",
+            stateDir,
+            timeoutMs,
+          }).pipe(Effect.result);
+        const firstBad = yield* badSync(8_000);
+        expect(firstBad._tag).toBe("Failure");
+        if (firstBad._tag === "Failure") expect(firstBad.failure.message).toContain("Rolled back");
+        expect((yield* ssh.exec(`readlink '${appsDir}/sync-web'`)).stdout.trim()).toBe(goodRelease);
+        expect((yield* get(port, "sync-web.test", "/")).body).toBe("sync-web v1");
+        // The same inputs again: not "unchanged", deployed and checked again.
+        const secondBad = yield* badSync(8_000);
+        expect(secondBad._tag).toBe("Failure");
+        expect((yield* ssh.exec(`readlink '${appsDir}/sync-web'`)).stdout.trim()).toBe(goodRelease);
+        // Fixed forward.
+        yield* writeApp("sync-web", "sync-web v2", 21002);
+        const fixed = yield* sync({
+          apps: [appOf("sync-api", 21001, "s3cr3t-value-c3"), appOf("sync-web", 21002)],
+        });
+        expect(fixed.deployed).toEqual(["sync-web"]);
+        expect((yield* get(port, "sync-web.test", "/")).body).toBe("sync-web v2");
+
         // ---- 5. a removed app is unhosted, its data kept ----
         const removed = yield* sync({
           apps: [appOf("sync-api", 21001, secretA)],
@@ -384,8 +482,13 @@ it.effect(
       yield* fs.writeFileString(path.join(dir, "wrangler.jsonc"), wranglerOf("unit", 21003));
       const result = yield* syncApps({
         ssh: {
+          host: "192.0.2.1",
+          hostKey: "ssh-ed25519 AAAA",
           exec: () => Effect.die("the box must not be touched"),
           scp: () => Effect.die("the box must not be touched"),
+          run: () => Effect.die("the box must not be touched"),
+          hold: () => Effect.die("the box must not be touched"),
+          close: Effect.void,
         },
         appsDir: "/srv/sproutd/apps",
         releasesDir: "/srv/sproutd/releases",
@@ -409,4 +512,35 @@ it.effect(
       }
     }).pipe(Effect.provide(services)),
   { tags: ["unit", "provider:sproutd"], timeout: 30_000 },
+);
+
+it.live.skipIf(!box)(
+  "pins the box's host key on first contact and refuses a box that presents another",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const privateKey = yield* fs.readFileString(config.keyPath);
+      const first = yield* openBoxSsh({ host: "127.0.0.1", user: config.user, privateKey });
+      const keys = yield* first.exec("cat /etc/ssh/ssh_host_*_key.pub");
+      yield* first.close;
+      expect(keys.stdout).toContain(first.hostKey);
+
+      // The recorded key pins the next session; another key is refused before anything runs.
+      const again = yield* openBoxSsh({
+        host: "127.0.0.1",
+        user: config.user,
+        privateKey,
+        hostKey: first.hostKey,
+      });
+      yield* again.close;
+      const other = yield* openBoxSsh({
+        host: "127.0.0.1",
+        user: config.user,
+        privateKey,
+        hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJ1dCB0aGlzIGlzIG5vdCB0aGUgYm94J3Mga2V5",
+      }).pipe(Effect.result);
+      expect(other._tag).toBe("Failure");
+      if (other._tag === "Failure") expect(other.failure._tag).toBe("Sproutd.HostKeyMismatch");
+    }).pipe(Effect.provide(services)),
+  { tags: ["local", "provider:sproutd"], timeout: 60_000 },
 );
