@@ -1,0 +1,100 @@
+---
+title: Servers
+description: The three boxes a sproutd pool can run on — a Hetzner Cloud Server, a Linux box you already have, or a local Docker container — and the limits it gives each app.
+---
+
+sproutd runs code you trust. It is not a sandbox: every app runs as your user, and it can read the rest of the box. Serve only code you trust, or give the box to sproutd alone.
+
+A sproutd pool is one box. Every Worker of the Stack runs on it, and its data is on that box's disk. There is no option for a second box: the pool refuses one at plan time.
+
+## Hetzner
+
+`SproutdHetzner.Server` creates a Hetzner Cloud Server and a Firewall, installs sproutd, and runs every Worker on the Server.
+
+```typescript title="src/cluster.ts"
+import * as SproutdHetzner from "@alchemy.run/sproutd/Hetzner";
+
+export const Default = SproutdHetzner.Server("Default", {
+  serverType: "cx23",
+  location: "nbg1",
+});
+```
+
+The Server runs `ubuntu-24.04`, on `cx23` in `nbg1` unless you name another. `cax` types are arm64, which sproutd does not run on yet.
+
+The Firewall opens SSH and the port of each Worker. Limit who reaches SSH:
+
+```typescript title="src/cluster.ts"
+export const Default = SproutdHetzner.Server("Default", {
+  firewall: { sshFrom: ["203.0.113.10/32"] },
+});
+```
+
+Hetzner's credentials come from the profile that created the Server, as [Hetzner setup](/hetzner/setup) describes.
+
+## A box you already have
+
+`SproutdSsh.Host` targets any Linux x86-64 box with `systemd` that you can reach over SSH. The pool installs sproutd on it and hot-deploys the apps, and it does not manage the box's firewall, its DNS or its proxy.
+
+```typescript title="src/cluster.ts"
+import * as Redacted from "effect/Redacted";
+import { readFileSync } from "node:fs";
+import * as SproutdSsh from "@alchemy.run/sproutd/Ssh";
+
+export const Default = SproutdSsh.Host("Default", {
+  host: "203.0.113.10",
+  user: "deploy",
+  privateKey: Redacted.make(readFileSync("./deploy-key", "utf8")),
+});
+```
+
+The user is `root` by default, and it must be `root` or have passwordless `sudo`, because the install creates a system user and a service. The install refuses a box that is not Linux x86-64, or that has no `systemd`, and says which check failed.
+
+## Local Docker
+
+`SproutdDocker.Container` runs sproutd in one container on your machine's Docker engine, with the compiled apps baked into the image and their data in a named volume. It publishes every Worker's port on `localhost`.
+
+```typescript title="src/cluster.ts"
+import * as SproutdDocker from "@alchemy.run/sproutd/Docker";
+
+export const Default = SproutdDocker.Container("Default");
+```
+
+The container is rebuilt and restarted on every deploy, so there is no hot deploy: it is for trying a stack with no server, not for serving one. sproutd runs on Linux x86-64, so use an amd64 Docker engine. On an Apple-silicon Mac the container would run under emulation, which is untested: `allowEmulation: true` says to try it anyway.
+
+## Where callers reach a Worker
+
+Each Worker listens on a port of its own, and the pool opens that port on the box's public address. A Worker's `url` is `http://<address>:<port>`.
+
+sproutd serves plain HTTP and has no TLS. A Worker's `routes` don't decide its `url`: its port does. Put a proxy in front of the box for a certificate and a name, such as a Hetzner Load Balancer with a managed certificate, or Caddy on the box itself. The pool refuses a `tls` option, and its error names the proxy.
+
+## What the pool puts on the box
+
+- `/opt/sproutd/<version>/` holds the release, and `/opt/sproutd/current` points at it.
+- `/srv/sproutd/apps/` holds one symlink per Worker, to its current release in `/srv/sproutd/releases/`.
+- `/var/lib/sproutd/` holds every app's data: its KV, D1 and R2, and its Durable Objects. Readable only by the `sproutd` user.
+- `/etc/systemd/system/sproutd.service` runs `sproutd serve` on the apps folder and restarts it on failure.
+
+Change any of it by hand and the next deploy puts it back.
+
+## Limits
+
+sproutd applies a limit to each app, so one Worker can't take the box from the others:
+
+```typescript title="src/cluster.ts"
+export const Default = SproutdHetzner.Server("Default", {
+  memoryMb: 128,
+  cpuMs: 50,
+  wallMs: 30_000,
+  reapMs: 60_000,
+});
+```
+
+- `memoryMb` is the memory an app may use, in MiB.
+- `cpuMs` is the CPU time one request may use, in milliseconds.
+- `wallMs` is the wall-clock time one request may take, in milliseconds.
+- `reapMs` is how long an idle app keeps its memory before sproutd reclaims it, in milliseconds. A reaped app wakes on its next request.
+
+`stopTimeout` is how long a box that is asked to stop keeps serving before it drains, in seconds. It defaults to 8.
+
+Next: [Compiling](/sproutd/compiling).
