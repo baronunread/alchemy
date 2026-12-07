@@ -228,6 +228,20 @@ describe.sequential("sproutd pool on a box over SSH", () => {
       const first = yield* alchemy("deploy");
       expect(first.status, first.stderr.slice(-2000)).toBe(0);
 
+      // The apps are compiled modules, served by the daemon under the unit's confinement.
+      const unit = NodeChildProcess.spawnSync("systemctl", ["cat", "sproutd"], {
+        encoding: "utf8",
+      }).stdout;
+      for (const line of [
+        "User=sproutd",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "PrivateDevices=yes",
+      ]) {
+        expect(unit, line).toContain(line);
+      }
       const hello = yield* curl(HELLO, "/");
       expect(hello).toBe("hello from sproutd\n\n200");
       const posted = yield* curl(API, "/rooms/a6?author=pool", [
@@ -254,6 +268,7 @@ describe.sequential("sproutd pool on a box over SSH", () => {
         SPROUTD_POOL_MIGRATIONS: "v2",
       });
       const counts = load.stop();
+      yield* Effect.log(`load during the redeploy: ${counts.ok} ok, ${counts.failed} failed`);
       expect(second.status, second.stderr.slice(-2000)).toBe(0);
       expect(counts.ok, `the load loop ran: ${counts.ok}/${counts.failed}`).toBeGreaterThan(20);
       expect(counts.failed, `failed requests during the redeploy: ${counts.failed}`).toBe(0);
