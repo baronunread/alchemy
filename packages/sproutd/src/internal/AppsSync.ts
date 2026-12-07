@@ -53,7 +53,8 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import type { BoxSsh } from "./BoxSsh.ts";
-import { AppsSyncFailed } from "./Errors.ts";
+import { AppsSyncFailed, BoxClaimed } from "./Errors.ts";
+import { OWNER_FILE } from "./Unit.ts";
 
 /** One compiled app to put on the box. */
 export interface AppToSync {
@@ -92,6 +93,19 @@ export interface AppsSyncOptions {
   readonly stateDir?: string;
   /** The deadline for the reload and for every app to report its new version. @default 60000 */
   readonly timeoutMs?: number;
+  /**
+   * A sync that deploys nothing (a delete) succeeds once the links are gone
+   * when the daemon is not there to ask: no `sproutd` user, no operator
+   * socket, or nothing listening on it. A daemon that answers must reload.
+   * @default false
+   */
+  readonly daemonMayBeGone?: boolean;
+  /**
+   * The pool that owns the box, as `Sproutd.Install` claimed it in
+   * `/opt/sproutd/.owner`: a box claimed by another pool is refused before
+   * anything is written. Unset, no claim is checked.
+   */
+  readonly owner?: string;
 }
 
 /** The state directory `Sproutd.Install` makes, and the one `/var/lib/sproutd/admin.*` lives in. */
@@ -435,7 +449,7 @@ const pairsOf = (stdout: string) =>
  */
 export const syncApps = (
   options: AppsSyncOptions,
-): Effect.Effect<SyncResult, AppsSyncFailed, SshServices> =>
+): Effect.Effect<SyncResult, AppsSyncFailed | BoxClaimed, SshServices> =>
   Effect.gen(function* () {
     const ssh = options.ssh;
     const host = options.host ?? ssh.host;
@@ -582,6 +596,7 @@ export const syncApps = (
         `  mv -f ${quote(`${key}.new`)} ${quote(key)}`,
         `fi`,
         `printf 'key=%s\\n' "$(cat ${quote(key)})"`,
+        `if [ -f ${quote(OWNER_FILE)} ]; then printf 'owner=%s\\n' "$(cat ${quote(OWNER_FILE)})"; fi`,
         ...[...names].flatMap((name) => [
           `if [ -L ${quote(`${appsDir}/${name}`)} ]; then printf 'link=%s=%s\\n' ${quote(name)} "$(readlink -- ${quote(`${appsDir}/${name}`)})"; fi`,
           `if [ -f ${quote(`${releasesDir}/.verified-${name}`)} ]; then printf 'verified=%s=%s\\n' ${quote(name)} "$(cat ${quote(`${releasesDir}/.verified-${name}`)})"; fi`,
@@ -591,12 +606,14 @@ export const syncApps = (
       ].join("\n"),
     );
     let namingKey = "";
+    let claimedBy: string | undefined;
     const links = new Map<string, string>();
     const verified = new Map<string, string>();
     const releaseEntries: string[] = [];
     const appEntries: string[] = [];
     for (const [k, v] of pairsOf(inspect.stdout)) {
       if (k === "key") namingKey = v.trim();
+      else if (k === "owner") claimedBy = v.trim();
       else if (k === "link" || k === "verified") {
         const at = v.indexOf("=");
         (k === "link" ? links : verified).set(v.slice(0, at), v.slice(at + 1).trim());
@@ -608,6 +625,18 @@ export const syncApps = (
         host,
         step: "prepare",
         message: `the box's naming key in ${key} is unreadable`,
+      });
+    }
+    // One box, one pool: this sync removes every app it does not list, so a
+    // box another pool claimed is left alone.
+    if (options.owner !== undefined && claimedBy !== undefined && claimedBy !== options.owner) {
+      return yield* new BoxClaimed({
+        host,
+        owner: claimedBy,
+        claimant: options.owner,
+        message:
+          `'${host}' is claimed by sproutd pool '${claimedBy}', not '${options.owner}'. One box hosts ` +
+          `one pool: each one owns every app sproutd serves there. Give this pool its own box.`,
       });
     }
     const prepared = yield* Effect.forEach(read, (one) => nameRelease(one, namingKey));
@@ -752,6 +781,18 @@ export const syncApps = (
       Effect.catch((error) => Effect.succeed(messageOf(error))),
     );
 
+    // A delete may find the daemon already gone (stopped, half-removed, no
+    // `sproutd` user): with nothing serving, removing the links is the whole
+    // job. A daemon that answers must still reload and confirm.
+    if (options.daemonMayBeGone === true && deployed.length === 0) {
+      const daemon = yield* box("probe", daemonScript(stateDir), {
+        timeoutMs: (API_TIMEOUT_SECONDS + 10) * 1000,
+      });
+      if (daemon.stdout.includes("daemon=absent")) {
+        return { deployed, unchanged, removed: removedNames };
+      }
+    }
+
     // Nothing changed: one look, and a reload only if the box drifted from
     // what was last confirmed (a daemon restart, a failed reload).
     if (deployed.length === 0 && removedNames.length === 0) {
@@ -760,17 +801,26 @@ export const syncApps = (
     }
 
     // The reload is inline: when it answers, the daemon has applied (or
-    // refused) every change. Then the probe, until every app serves its new
-    // version. Both together get `timeoutMs`, a real deadline.
+    // refused) every change. It must succeed: a secrets-only change keeps the
+    // module's version, so the probe alone cannot tell a reload that applied
+    // it from one that failed, and the old secret would keep serving. A failed
+    // reload is retried. Then the probe, until every app serves its new
+    // version. All of it together gets `timeoutMs`, a real deadline.
     const interval = Math.min(PROBE_INTERVAL_MS, Math.max(1, timeoutMs));
+    let reloadFailure: string | undefined;
     const confirm = Effect.gen(function* () {
-      const reload = yield* box("reload", apiScript(stateDir, "POST", "/reload"), {
+      const reloadOnce = box("reload", apiScript(stateDir, "POST", "/reload"), {
         timeoutMs: (API_TIMEOUT_SECONDS + 10) * 1000,
       }).pipe(
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(messageOf(error))),
       );
-      let why = reload === undefined ? yield* probeOnce : `the reload failed: ${reload}`;
+      reloadFailure = yield* reloadOnce;
+      while (reloadFailure !== undefined) {
+        yield* Effect.sleep(Duration.millis(interval));
+        reloadFailure = yield* reloadOnce;
+      }
+      let why = yield* probeOnce;
       while (why !== undefined) {
         yield* Effect.sleep(Duration.millis(interval));
         why = yield* probeOnce;
@@ -782,16 +832,19 @@ export const syncApps = (
       Effect.timeoutOrElse({
         duration: Duration.millis(timeoutMs),
         orElse: () =>
-          probeOnce.pipe(
-            Effect.timeoutOrElse({
-              duration: Duration.seconds(API_TIMEOUT_SECONDS + 10),
-              orElse: () => Effect.succeed("the operator API did not answer" as string | undefined),
-            }),
-            Effect.map((why) => {
-              lastWhy = why ?? "it answered only after the deadline";
-              return lastWhy as string | undefined;
-            }),
-          ),
+          reloadFailure !== undefined
+            ? Effect.succeed(`the reload failed: ${reloadFailure}` as string | undefined)
+            : probeOnce.pipe(
+                Effect.timeoutOrElse({
+                  duration: Duration.seconds(API_TIMEOUT_SECONDS + 10),
+                  orElse: () =>
+                    Effect.succeed("the operator API did not answer" as string | undefined),
+                }),
+                Effect.map((why) => {
+                  lastWhy = why ?? "it answered only after the deadline";
+                  return lastWhy as string | undefined;
+                }),
+              ),
       }),
     );
 

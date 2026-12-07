@@ -187,3 +187,34 @@ export class HostKeyMismatch extends Data.TaggedError("Sproutd.HostKeyMismatch")
   readonly expected?: string | undefined;
   readonly message: string;
 }> {}
+
+/**
+ * The box is claimed by another sproutd pool (another stack, stage or pool
+ * names it in `/opt/sproutd/.owner`). One box hosts one pool: each pool owns
+ * every app in the watched folder and the one `sproutd.service`, so a second
+ * one would remove the first one's apps. Nothing was changed.
+ */
+export class BoxClaimed extends Data.TaggedError("Sproutd.BoxClaimed")<{
+  /** The box's address. */
+  readonly host: string;
+  /** The pool that claims the box. */
+  readonly owner: string;
+  /** The pool that was refused. */
+  readonly claimant: string;
+  readonly message: string;
+}> {}
+
+/**
+ * The box did not answer SSH at delete time, and nothing says it is gone: a
+ * timeout, no route or an unreachable network is also what a VPN that is down
+ * or a firewall that drops the deploy machine looks like. Its state row is
+ * kept. Set `SPROUTD_DELETE_UNREACHABLE=1` to drop it anyway, when you know
+ * the box is gone or will be wiped.
+ */
+export class BoxUnreachable extends Data.TaggedError("Sproutd.BoxUnreachable")<{
+  /** The box's address. */
+  readonly host: string;
+  /** The last lines of ssh's stderr. */
+  readonly stderr: string;
+  readonly message: string;
+}> {}

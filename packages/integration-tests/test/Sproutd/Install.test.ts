@@ -372,6 +372,7 @@ describe("Sproutd.Install unit", { tags: ["unit", "provider:sproutd"] }, () => {
         "RestrictSUIDSGID=yes",
         "LockPersonality=yes",
         "SystemCallArchitectures=native",
+        "MemoryDenyWriteExecute=yes",
       ]) {
         expect(unit).toContain(line);
       }
@@ -380,6 +381,33 @@ describe("Sproutd.Install unit", { tags: ["unit", "provider:sproutd"] }, () => {
       const low = Unit.renderUnit({ version: V1, listen: "*:80", extraPorts: [] });
       expect(low).toContain("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
       expect(low).toContain("AmbientCapabilities=CAP_NET_BIND_SERVICE");
+    }),
+    { timeout: 30_000 },
+  );
+
+  test(
+    "keeps the apps folders root's and claims the box for one pool",
+    Effect.sync(() => {
+      const script = Unit.installScript({
+        version: V1,
+        tarball: "",
+        checksum: "0".repeat(64),
+        unit: "[Unit]\n",
+        probeHost: "127.0.0.1",
+        port: 8787,
+        sudo: false,
+        owner: "app/dev/PoolInstall",
+      });
+      expect(script).toContain("install -d -m 0755 -o root -g sproutd /srv/sproutd/apps /srv/sproutd/releases");
+      expect(script).not.toContain("-o sproutd -g sproutd /srv/sproutd/apps");
+      expect(script).toContain("owner='app/dev/PoolInstall'");
+      expect(script).toContain("owner_conflict=");
+      // The claim is checked under the install's flock, before anything is written.
+      expect(script.indexOf("flock -w 300 9")).toBeLessThan(script.indexOf("owner_conflict="));
+      expect(script.indexOf("owner_conflict=")).toBeLessThan(script.indexOf("tar --no-same-owner"));
+      const foreign = Unit.deleteScript({ retainData: true, sudo: false, owner: "app/dev/PoolInstall" });
+      expect(foreign.indexOf("foreign=")).toBeLessThan(foreign.indexOf("systemctl stop"));
+      expect(Unit.deleteScript({ retainData: true, sudo: false })).not.toContain("foreign=");
     }),
     { timeout: 30_000 },
   );

@@ -113,6 +113,12 @@ export interface SproutdBox {
    * and the delete hold to it.
    */
   readonly hostKey?: Input<string> | undefined;
+  /**
+   * Whether the pool's host creates the box and deletes it with the stack (a
+   * Hetzner Server): a box that does not answer SSH at delete time is then
+   * taken as gone with it. A box you have is never assumed gone.
+   */
+  readonly ownsBox?: boolean | undefined;
 }
 
 /** Refuse the settings sproutd cannot honour, before anything is created. */
@@ -163,7 +169,7 @@ export const checkWorkers = (workers: ReadonlyArray<WorkerDescription>) =>
 /** The `Sproutd.Install` a pool declares for its box, from its settings. */
 export const installProps = (
   settings: SproutdPoolSettings,
-  box: { readonly user: string },
+  box: { readonly user: string; readonly ownsBox?: boolean | undefined },
 ): Omit<InstallProps, "host" | "privateKey" | "experimental"> => {
   const limits = {
     memoryMb: settings.memoryMb,
@@ -182,6 +188,7 @@ export const installProps = (
       ? {}
       : { shutdownDelayMs: Math.round(settings.stopTimeout * 1000) }),
     ...(settings.retainData === undefined ? {} : { retainData: settings.retainData }),
+    ...(box.ownsBox === true ? { ownsBox: true } : {}),
   };
 };
 
@@ -273,6 +280,9 @@ export const makeSproutdPool = <Req = never>(options: {
             // for the install to switch, and the apps are compiled for it.
             version: install.version,
             appsDir: install.appsDir,
+            // One box, one pool: the apps hold to the claim the install made.
+            owner: install.owner,
+            ...(box.ownsBox === true ? { ownsBox: true } : {}),
             pool: name,
             ...(options.settings.compile === undefined
               ? {}

@@ -243,6 +243,16 @@ export const toWrangler = (
             database_name: binding.database,
             database_id: binding.database,
           });
+          // The pool applies D1 migrations by wrapping the Worker's generated
+          // entry; an external Worker keeps its own entry, so its migrations
+          // would silently never run.
+          if (worker.external && binding.migrations !== undefined) {
+            warnings.push(
+              `Worker '${worker.id}' is external (it keeps its own entry), so the D1 migrations of ` +
+                `'${binding.name}' in ${binding.migrations.dir} are never applied on sproutd, and a new ` +
+                `migration does not redeploy it. Apply them from the Worker itself, or drop \`external\`.`,
+            );
+          }
           break;
         case "r2_bucket":
           r2Buckets.push({ binding: binding.name, bucket_name: binding.bucket });

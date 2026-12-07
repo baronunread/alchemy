@@ -20,6 +20,7 @@
  */
 import { createHash } from "node:crypto";
 import { SshError, type SshClient, type SshExecResult } from "@alchemy.run/hetzner/Ssh";
+import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -31,7 +32,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { HostKeyMismatch } from "./Errors.ts";
+import { BoxUnreachable, HostKeyMismatch } from "./Errors.ts";
 
 /** What {@link openBoxSsh} takes. */
 export interface BoxSshOptions {
@@ -142,6 +143,24 @@ const isNotAnsweringYet = (stderr: string) =>
   /Connection timed out|Operation timed out|Connection refused|Connection reset|No route to host|kex_exchange_identification|Connection closed by remote host/i.test(
     stderr,
   );
+
+/**
+ * What `ssh`'s stderr says about a box it could not reach, for a delete:
+ *
+ * - `gone`: the name no longer resolves, a definitive answer;
+ * - `unreachable`: a timeout, no route, an unreachable network. A deleted
+ *   Server's address looks like this, and so does a VPN that is down or a
+ *   firewall that drops the deploy machine, so it is not proof on its own;
+ * - `other`: anything else (a refusal, a key, a login), for the caller.
+ *
+ * Linux's ssh says `Connection timed out`, macOS's says `Operation timed out`.
+ */
+export const reachabilityOf = (stderr: string): "gone" | "unreachable" | "other" =>
+  /Could not resolve hostname|Name or service not known|nodename nor servname provided/i.test(stderr)
+    ? "gone"
+    : /No route to host|Network is unreachable|Connection timed out|Operation timed out/i.test(stderr)
+      ? "unreachable"
+      : "other";
 
 /** How long first contact keeps trying a box that does not answer yet: 8 more tries, 5 s apart. */
 const FIRST_CONTACT_RETRY = Schedule.spaced("5 seconds");
@@ -429,3 +448,44 @@ export const openBoxSsh = Effect.fn(
       : new SshError({ message: `could not prepare the SSH session: ${String(error)}` }),
   ),
 );
+
+/**
+ * Open a session for a delete, or resolve to `undefined` when the box is
+ * gone: its name no longer resolves, or it does not answer at all and either
+ * `ownsBox` says the stack created it (its Server is deleted with the stack,
+ * or already was) or `SPROUTD_DELETE_UNREACHABLE=1` says to drop it anyway.
+ * A box that does not answer otherwise fails with `Sproutd.BoxUnreachable`,
+ * so a VPN that is down never leaves sproutd, apps and secrets on a box with
+ * no state row. A changed host key stays a `Sproutd.HostKeyMismatch`;
+ * anything else (a refused login) is the SSH error.
+ */
+export const openBoxSshForDelete = (
+  options: BoxSshOptions & { readonly ownsBox?: boolean | undefined },
+) =>
+  openBoxSsh(options).pipe(
+    Effect.map((ssh): BoxSsh | undefined => ssh),
+    Effect.catchTag("Hetzner.SshError", (error) =>
+      Effect.gen(function* () {
+        const stderr = error.stderr ?? error.message;
+        const kind = reachabilityOf(stderr);
+        if (kind === "gone") return undefined;
+        if (kind === "unreachable") {
+          const force = yield* Config.Boolean("SPROUTD_DELETE_UNREACHABLE").pipe(
+            Config.withDefault(false),
+            Effect.orElseSucceed(() => false),
+          );
+          if (options.ownsBox === true || force) return undefined;
+          return yield* new BoxUnreachable({
+            host: options.host,
+            stderr: stderr.trim().split("\n").slice(-3).join("\n"),
+            message:
+              `'${options.host}' did not answer SSH (${stderr.trim().split("\n").at(-1)}). A timeout is ` +
+              `not proof the box is gone: a VPN that is down or a firewall that drops this machine ` +
+              `looks the same, and sproutd, its apps and their secrets would stay on it. Reach the ` +
+              `box and delete again, or set SPROUTD_DELETE_UNREACHABLE=1 to drop it from state anyway.`,
+          });
+        }
+        return yield* error;
+      }),
+    ),
+  );

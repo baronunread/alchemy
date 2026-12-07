@@ -13,7 +13,7 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import { syncApps, type AppToSync } from "./internal/AppsSync.ts";
-import { type BoxSsh, openBoxSsh } from "./internal/BoxSsh.ts";
+import { type BoxSsh, openBoxSsh, openBoxSshForDelete } from "./internal/BoxSsh.ts";
 import { bundleWorker, writeBundle } from "./internal/Bundle.ts";
 import { compileOnBox, compileWorker } from "./internal/Compile.ts";
 import {
@@ -25,7 +25,7 @@ import {
   MigrationFailed,
   WorkerFeatureRefused,
 } from "./internal/Errors.ts";
-import { currentKitHost, ensureKit, KIT_CHECKSUMS, kitReleaseUrl } from "./internal/Kit.ts";
+import { currentKitHost, ensureKit, kitReleaseUrl, pinnedKitChecksum } from "./internal/Kit.ts";
 import { collectD1Migrations, type D1Migration } from "./internal/Migrations.ts";
 import { toWrangler } from "./internal/Wrangler.ts";
 import type { Providers } from "./Providers.ts";
@@ -76,6 +76,19 @@ export interface AppsProps {
   kit?: KitSource;
   /** The Workers the pool hosts, as their pool collected them. */
   workers: WorkerDescription[];
+  /**
+   * The pool that claims the box, as `Sproutd.Install` reports it in
+   * `owner`. A box another pool claims is refused with
+   * `Sproutd.BoxClaimed`, and its apps are never removed.
+   */
+  owner?: string;
+  /**
+   * Whether this stack creates the box and deletes it (see
+   * `Sproutd.Install`'s `ownsBox`): a box that does not answer at delete
+   * time is then taken as gone with its Server.
+   * @default false
+   */
+  ownsBox?: boolean;
 }
 
 /** What {@link Apps} produces. */
@@ -265,7 +278,9 @@ const localFailure = (step: string) => (cause: { readonly message: string }) =>
 const ensureKitOnBox = (ssh: BoxSsh, host: string, version: string, kit: KitSource | undefined) =>
   Effect.gen(function* () {
     const url = kit?.source ?? kitReleaseUrl(version);
-    const checksum = (kit?.checksum ?? KIT_CHECKSUMS[version])?.toLowerCase();
+    const checksum = (
+      kit?.checksum ?? pinnedKitChecksum(version)
+    )?.toLowerCase();
     if (checksum === undefined) {
       return yield* new ChecksumError({
         artifact: "kit",
@@ -442,6 +457,7 @@ export const AppsProvider = () =>
               releasesDir: RELEASES_DIR,
               apps,
               removeMissing: true,
+              ...(news.owner === undefined ? {} : { owner: news.owner }),
             });
             return {
               apps: Object.fromEntries(built.map((app) => [app.worker.name, app.hash])),
@@ -453,9 +469,12 @@ export const AppsProvider = () =>
         );
       });
 
-      // Deleting removes every app of the pool from the watched folder. A box
-      // that no longer answers SSH, or no longer runs sproutd, has nothing
-      // left to remove.
+      // Deleting removes every app of the pool from the watched folder, and
+      // fails when it cannot: a box that answers keeps its state row until its
+      // apps are gone. A daemon that is not running needs no reload; a box
+      // that no longer resolves (or does not answer, when the stack deletes
+      // it) has nothing left to remove; a box another pool claims is left as
+      // it is.
       const remove = Effect.fn(function* ({
         olds,
         output,
@@ -464,19 +483,14 @@ export const AppsProvider = () =>
         output: AppsAttributes | undefined;
       }) {
         if (olds === undefined) return;
-        const opened = yield* openBoxSsh({
+        const ssh = yield* openBoxSshForDelete({
           host: olds.host,
           user: userOf(olds),
           privateKey: privateKeyOf(olds),
           hostKey: olds.hostKey ?? output?.hostKey,
-        }).pipe(Effect.result);
-        if (opened._tag === "Failure") {
-          // A box that presents another key keeps its apps and its state row;
-          // one that no longer answers has nothing left to remove.
-          if (opened.failure instanceof HostKeyMismatch) return yield* opened.failure;
-          return;
-        }
-        const ssh = opened.success;
+          ownsBox: olds.ownsBox,
+        }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(localFailure("open SSH")(error))));
+        if (ssh === undefined) return;
         yield* Effect.ensuring(
           syncApps({
             ssh,
@@ -484,7 +498,13 @@ export const AppsProvider = () =>
             releasesDir: RELEASES_DIR,
             apps: [],
             removeMissing: true,
-          }).pipe(Effect.ignore),
+            daemonMayBeGone: true,
+            ...(olds.owner === undefined ? {} : { owner: olds.owner }),
+          }).pipe(
+            Effect.catchTag("Sproutd.BoxClaimed", (claimed) =>
+              Effect.logWarning(`${claimed.message} Its apps were left as they are.`),
+            ),
+          ),
           ssh.close,
         );
       });
