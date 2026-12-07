@@ -9,12 +9,7 @@ import type * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
-import {
-  type BoxSsh,
-  openBoxSsh,
-  openBoxSshForDelete,
-  reachabilityOf,
-} from "./internal/BoxSsh.ts";
+import { type BoxSsh, openBoxSsh, openBoxSshForDelete, reachabilityOf } from "./internal/BoxSsh.ts";
 import {
   BoxClaimed,
   ChecksumError,
@@ -405,7 +400,10 @@ export const boxIsGone = (
   options: { readonly ownsBox?: boolean; readonly force?: boolean } = {},
 ) => {
   const kind = reachabilityOf(stderr);
-  return kind === "gone" || (kind === "unreachable" && (options.ownsBox === true || options.force === true));
+  return (
+    kind === "gone" ||
+    (kind === "unreachable" && (options.ownsBox === true || options.force === true))
+  );
 };
 
 /**
@@ -581,7 +579,9 @@ export const InstallProvider = () =>
           privateKey: privateKeyOf(props),
           hostKey: props.hostKey ?? output?.hostKey,
           ownsBox: props.ownsBox,
-        }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(sshFailure(error, "connect"))));
+        }).pipe(
+          Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(sshFailure(error, "connect"))),
+        );
         if (ssh === undefined) return;
         const owner = output?.owner ?? ownerOf(id);
         return yield* Effect.ensuring(

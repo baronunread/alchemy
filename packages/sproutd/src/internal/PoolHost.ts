@@ -280,7 +280,9 @@ export const makeSproutdPool = <Req = never>(options: {
                   host: box.host as unknown as string,
                   user: box.user,
                   privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
-                  ...(box.hostKey === undefined ? {} : { hostKey: box.hostKey as unknown as string }),
+                  ...(box.hostKey === undefined
+                    ? {}
+                    : { hostKey: box.hostKey as unknown as string }),
                 }
               : {}),
           });

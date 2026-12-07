@@ -151,8 +151,15 @@ export const BuildProvider = () =>
               : String(news.privateKey as unknown),
             // An explicit key wins; otherwise the one recorded on the first compile.
             hostKey: news.hostKey ?? output?.hostKey,
-          }).pipe(Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(localFailure("open SSH")(error))));
-          yield* Effect.ensuring(compileAll({ input: news, root, built, hash, ssh, host }), ssh.close);
+          }).pipe(
+            Effect.catchTag("Hetzner.SshError", (error) =>
+              Effect.fail(localFailure("open SSH")(error)),
+            ),
+          );
+          yield* Effect.ensuring(
+            compileAll({ input: news, root, built, hash, ssh, host }),
+            ssh.close,
+          );
           return { version: news.version, hash, hostKey: ssh.hostKey } satisfies BuildAttributes;
         } else {
           yield* compileAll({ input: news, root, built, hash, host });
