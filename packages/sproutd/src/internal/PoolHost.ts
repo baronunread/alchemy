@@ -290,7 +290,12 @@ export const makeSproutdPool = <Req = never>(options: {
             version: build.version as unknown as string,
             host: box.host as unknown as string,
             privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
-            ...(box.hostKey === undefined ? {} : { hostKey: box.hostKey as unknown as string }),
+            // A compile on the box was first contact: hold the install to the key it recorded.
+            ...(box.hostKey !== undefined
+              ? { hostKey: box.hostKey as unknown as string }
+              : compile === "box"
+                ? { hostKey: build.hostKey as unknown as string }
+                : {}),
             experimental: experimental as unknown as boolean,
           });
           yield* Apps(`${options.id}Apps`, {
