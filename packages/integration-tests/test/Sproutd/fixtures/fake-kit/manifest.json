@@ -1,0 +1,11 @@
+{
+  "version": "2026.12.07",
+  "abi": "0000000000000000000000000000000000000000000000000000000000000000",
+  "generationDigests": {},
+  "runtime": "bun>=1.3",
+  "hostTargets": ["linux-x64", "linux-arm64", "macos-arm64", "macos-x64"],
+  "files": {
+    "compile": "the fake kit's entry, not a real digest",
+    "manifest.json": "the fake kit's manifest, not a real digest"
+  }
+}
