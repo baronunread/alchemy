@@ -496,8 +496,9 @@ describe.sequential("Sproutd.Install over SSH", { tags: TAGS }, () => {
         const installed = yield* withSsh(ctx.key, stateOf);
         expect(installed.active).toEqual("active");
         expect(installed.current).toEqual(`/opt/sproutd/${V1}`);
-        expect(installed.apps).toEqual("755 sproutd");
-        expect(installed.releases).toEqual("755 sproutd");
+        // Root writes both folders, so they are root's: the daemon only reads them.
+        expect(installed.apps).toEqual("755 root");
+        expect(installed.releases).toEqual("755 root");
         expect(installed.data).toEqual("700 sproutd");
         expect(installed.ready).toEqual("ok");
         expect(installed.starts).toEqual("1");
@@ -725,6 +726,88 @@ describe.sequential("Sproutd.Install over SSH", { tags: TAGS }, () => {
         expect(dirs).toContain(V1);
         expect(dirs).toContain(V2);
         expect(dirs).not.toContain(BROKEN);
+
+        yield* stack.destroy();
+      }),
+    { tags: TAGS, timeout: 300_000 },
+  );
+
+  test.provider.skipIf(SKIP)(
+    "refuses a box another pool claims, and leaves it alone on delete",
+    (stack) =>
+      Effect.gen(function* () {
+        const ctx = (yield* box) as Box;
+        yield* stack.destroy();
+        yield* withSsh(ctx.key, cleanBox);
+
+        const first = yield* stack.deploy(install(props(ctx)));
+        expect(first.install.owner).toContain("/Box");
+        const claimed = yield* withSsh(ctx.key, (ssh) => stdoutOf(ssh, "cat /opt/sproutd/.owner"));
+        expect(claimed).toEqual(first.install.owner);
+
+        // Another pool claims the box: this one's deploy is refused, and its
+        // delete leaves the box as it is.
+        yield* withSsh(ctx.key, (ssh) =>
+          ssh
+            .exec("printf 'other-stack/prod/Pool\\n' | sudo -n tee /opt/sproutd/.owner >/dev/null")
+            .pipe(Effect.asVoid),
+        );
+        const exit = yield* stack
+          .deploy(install(props(ctx, { shutdownDelayMs: 300 })))
+          .pipe(Effect.exit);
+        expectFailure(exit, "Sproutd.BoxClaimed");
+        yield* stack.destroy();
+        const kept = yield* withSsh(ctx.key, stateOf);
+        expect(kept.install).toEqual("yes");
+        expect(kept.active).toEqual("active");
+        yield* withSsh(ctx.key, cleanBox);
+      }),
+    { tags: TAGS, timeout: 240_000 },
+  );
+
+  test.provider.skipIf(SKIP)(
+    "goes back to the previous release when a new version's apps fail, then resumes it",
+    (stack) =>
+      Effect.gen(function* () {
+        const ctx = (yield* box) as Box;
+        yield* stack.destroy();
+        yield* withSsh(ctx.key, cleanBox);
+        yield* stack.deploy(install(props(ctx)));
+        yield* stack.deploy(install(propsOf(ctx, V2)));
+
+        // What Sproutd.Apps runs when the apps compiled for V2 fail to deploy.
+        const reverted = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, Unit.revertScript({ from: V2, to: V1, sudo: true })),
+        );
+        expect(reverted).toContain(`reverted=${V1}`);
+        const back = yield* withSsh(ctx.key, stateOf);
+        expect(back.current).toEqual(`/opt/sproutd/${V1}`);
+        expect(back.ready).toEqual("ok");
+        const pending = yield* withSsh(ctx.key, (ssh) => stdoutOf(ssh, "cat /opt/sproutd/.pending"));
+        expect(pending).toEqual(`/opt/sproutd/${V2}`);
+        // A revert of a box that no longer runs V2 does nothing.
+        const skipped = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, Unit.revertScript({ from: V2, to: V1, sudo: true })),
+        );
+        expect(skipped).toContain("revert=skipped");
+
+        // The next deploy of the apps switches to V2 again.
+        const resumed = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, Unit.resumeScript({ version: V2, sudo: true })),
+        );
+        expect(resumed).toContain(`resumed=${V2}`);
+        const again = yield* withSsh(ctx.key, stateOf);
+        expect(again.current).toEqual(`/opt/sproutd/${V2}`);
+        expect(again.ready).toEqual("ok");
+        const none = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, Unit.resumeScript({ version: V2, sudo: true })),
+        );
+        expect(none).toContain("resume=none");
+        // And back once more: the previous good release is V1 again.
+        const twice = yield* withSsh(ctx.key, (ssh) =>
+          stdoutOf(ssh, Unit.revertScript({ from: V2, to: V1, sudo: true })),
+        );
+        expect(twice).toContain(`reverted=${V1}`);
 
         yield* stack.destroy();
       }),
