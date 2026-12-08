@@ -128,6 +128,25 @@ export class InstallFailed extends Data.TaggedError("Sproutd.InstallFailed")<{
   readonly message: string;
 }> {}
 
+/**
+ * A Docker pool's new container did not answer `GET /ready` in time. Docker
+ * replaces a container delete-first, so the previous one is already gone: the
+ * failed container was removed and nothing serves until the next deploy.
+ */
+export class ContainerNotReady extends Data.TaggedError("Sproutd.ContainerNotReady")<{
+  /** The pool's logical id. */
+  readonly pool: string;
+  /** The container that was started. */
+  readonly container: string;
+  /** The URL that was probed. */
+  readonly url: string;
+  /** How long the deploy waited, in seconds. */
+  readonly timeoutSeconds: number;
+  /** The last lines of the container's log. */
+  readonly logs: string;
+  readonly message: string;
+}> {}
+
 /** The compile kit does not run on this machine. `compile: "box"` compiles on the server instead. */
 export class KitHostUnsupported extends Data.TaggedError("Sproutd.KitHostUnsupported")<{
   /** The running host, as `<platform>-<arch>`. */
