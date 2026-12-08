@@ -377,6 +377,9 @@ const waitReady = (input: {
 }): Effect.Effect<void, ContainerNotReady, HttpClient.HttpClient> =>
   Effect.gen(function* () {
     const probe = HttpClient.get(input.url).pipe(
+      // A sproutd that accepts the connection and never answers must not
+      // hang the deploy: each probe gets its own bound.
+      Effect.timeout(`${READY_INTERVAL_MS * 4} millis`),
       // A connection refused is what a container that is still starting
       // answers: keep polling instead of failing the deploy on it.
       Effect.map((response) => response.status === 200),
@@ -477,7 +480,8 @@ const pruneImages = (
  * Every app's `secrets.env` is baked into the image, so the image holds the
  * apps' secrets (the build context and image are local, 0600/root-owned, and
  * nothing is pushed to a registry). Each successful deploy removes the tag
- * the previous container ran, so at most the current image is kept.
+ * the previous container ran, but Docker's build cache still holds the layers
+ * of earlier builds, secrets included, until `docker builder prune` clears it.
  *
  * `retainData` (the default) keeps the named volume `sproutd-<name>` when the
  * pool is destroyed, so a later deploy finds the apps' data again. The volume
