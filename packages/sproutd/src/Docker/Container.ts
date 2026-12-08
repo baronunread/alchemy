@@ -2,22 +2,28 @@ import type * as Docker from "@alchemy.run/docker";
 import { Pool, PoolHost } from "@alchemy.run/workerd";
 import type { Worker, WorkerDescription, WorkerdRuntimeContext } from "@alchemy.run/workerd";
 import { WorkerTypeId } from "@alchemy.run/workerd/WorkerRuntime";
+import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
 import { Self } from "alchemy/Self";
 import { Stack } from "alchemy/Stack";
+import { sha256 } from "alchemy/Util/sha256";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import * as Schedule from "effect/Schedule";
 import { Build } from "../Build.ts";
 import { SPROUTD_CHECKSUMS } from "../Install.ts";
 import {
   AppsSyncFailed,
   ChecksumError,
+  ContainerNotReady,
   InstallFailed,
   PoolOptionRefused,
 } from "../internal/Errors.ts";
@@ -41,6 +47,29 @@ import type { Providers } from "../Providers.ts";
 /** Where `sproutd serve` listens inside the container, and the published port every Worker answers on. */
 const LISTEN = "*:8787";
 const LISTEN_PORT = 8787;
+
+/**
+ * The base image, pinned by digest: a rebuilt `ubuntu:24.04` must not change
+ * what a pool runs without a change to this package. Bump it deliberately.
+ */
+const BASE_IMAGE =
+  "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391";
+
+/**
+ * The daemon's uid, fixed below `SYS_UID_MAX`: the named volume is 0700 and
+ * owned by it, and `useradd --system` would move it when the base adds a
+ * system user.
+ */
+const SERVICE_UID = 990;
+
+/** How long a deploy waits for a new container's `GET /ready`, in seconds. */
+const READY_TIMEOUT_SECONDS = 60;
+
+/** How often the deploy retries `/ready` while it waits, in milliseconds. */
+const READY_INTERVAL_MS = 500;
+
+/** How many `/ready` probes fit in {@link READY_TIMEOUT_SECONDS}. */
+const READY_ATTEMPTS = Math.max(1, Math.ceil((READY_TIMEOUT_SECONDS * 1000) / READY_INTERVAL_MS));
 
 /** A release version, as `Unit.ts` and `Build.ts` hold it: one safe path segment. */
 const VERSION = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
@@ -112,7 +141,7 @@ const dockerfile = (version: string): string => {
   const release = `${INSTALL_DIR}/${version}`;
   return (
     [
-      "FROM ubuntu:24.04",
+      `FROM ${BASE_IMAGE}`,
       "",
       `# The sproutd ${version} release, checked against the SHA-256 the pool pinned.`,
       "COPY sproutd.tar.gz /tmp/sproutd.tar.gz",
@@ -135,7 +164,7 @@ const dockerfile = (version: string): string => {
       "",
       "# The daemon runs as `sproutd`: root writes the apps, the daemon reads them.",
       "RUN set -eu; \\",
-      `    useradd --system --user-group --home-dir ${DATA_DIR} --shell /usr/sbin/nologin ${SERVICE_USER}; \\`,
+      `    useradd --uid ${SERVICE_UID} --system --user-group --home-dir ${DATA_DIR} --shell /usr/sbin/nologin ${SERVICE_USER}; \\`,
       `    install -d -m 0755 -o root -g ${SERVICE_USER} ${APPS_DIR} /srv/sproutd/releases; \\`,
       `    install -d -m 0700 -o ${SERVICE_USER} -g ${SERVICE_USER} ${DATA_DIR}`,
       "",
@@ -147,7 +176,6 @@ const dockerfile = (version: string): string => {
       `WORKDIR ${DATA_DIR}`,
       `EXPOSE ${LISTEN_PORT}`,
       `ENTRYPOINT ["${CURRENT_LINK}/sproutd"]`,
-      `CMD ["serve", "${APPS_DIR}", "--data-dir", "${DATA_DIR}", "-s", "http=${LISTEN}"]`,
     ].join("\n") + "\n"
   );
 };
@@ -311,18 +339,148 @@ const materialize = (input: {
     return dir;
   });
 
+/** The last lines of a container's log, or `""` when Docker cannot read them. */
+const containerLogs = (
+  docker: Docker.Docker["Service"],
+  context: string | undefined,
+  container: string,
+): Effect.Effect<string> =>
+  docker
+    .run([
+      ...(context === undefined ? [] : ["--context", context]),
+      "logs",
+      "--tail",
+      "50",
+      container,
+    ])
+    .pipe(
+      Effect.map((output) => `${output.stdout}\n${output.stderr}`.trim()),
+      Effect.catchTag("PlatformError", () => Effect.succeed("")),
+    );
+
+/**
+ * Wait for a freshly started container to answer `GET /ready`, like the SSH
+ * host waits for its unit. Docker replaces a container delete-first, so the
+ * previous one is already gone: a container that never answers is removed and
+ * the deploy fails with its last log lines.
+ */
+const waitReady = (input: {
+  readonly docker: Docker.Docker["Service"];
+  readonly context: string | undefined;
+  readonly pool: string;
+  readonly container: string;
+  readonly url: string;
+}): Effect.Effect<void, ContainerNotReady, HttpClient.HttpClient> =>
+  Effect.gen(function* () {
+    const probe = HttpClient.get(input.url).pipe(
+      // A connection refused is what a container that is still starting
+      // answers: keep polling instead of failing the deploy on it.
+      Effect.map((response) => response.status === 200),
+      Effect.orElseSucceed(() => false),
+    );
+    const ready = yield* probe.pipe(
+      Effect.repeat({
+        schedule: Schedule.spaced(`${READY_INTERVAL_MS} millis`),
+        until: (answer) => answer,
+        times: READY_ATTEMPTS - 1,
+      }),
+    );
+    if (ready) return;
+    const logs = yield* containerLogs(input.docker, input.context, input.container);
+    // The failed container would keep the restart policy looping and hold its
+    // ports; remove it so the next deploy starts clean.
+    yield* input.docker.container
+      .remove(input.container, true, input.context)
+      .pipe(Effect.catchTag("PlatformError", () => Effect.void));
+    return yield* new ContainerNotReady({
+      pool: input.pool,
+      container: input.container,
+      url: input.url,
+      timeoutSeconds: READY_TIMEOUT_SECONDS,
+      logs,
+      message:
+        `The container '${input.container}' of pool '${input.pool}' did not answer ` +
+        `${input.url} within ${READY_TIMEOUT_SECONDS} seconds. Its last log lines:\n` +
+        `${logs === "" ? "(no output)" : logs}`,
+    });
+  });
+
+/**
+ * Remove the images this pool built before the one the container runs now.
+ * Every image carries its deploy's app secrets, so keeping them keeps every
+ * secret a past deploy ever had. Best effort: a prune that fails does not undo
+ * a running deploy.
+ */
+const pruneImages = (
+  docker: Docker.Docker["Service"],
+  context: string | undefined,
+  repo: string,
+  keep: string,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const listed = yield* docker.run([
+      ...(context === undefined ? [] : ["--context", context]),
+      "image",
+      "ls",
+      repo,
+      "--format",
+      "{{.Tag}}",
+    ]);
+    const stale = listed.stdout
+      .split("\n")
+      .map((tag) => tag.trim())
+      .filter((tag) => tag.length > 0 && tag !== "<none>" && tag !== keep)
+      .map((tag) => `${repo}:${tag}`);
+    if (stale.length === 0) return;
+    yield* docker.image.remove(stale, true, context);
+  }).pipe(Effect.catchTag("PlatformError", () => Effect.void));
+
 /**
  * Run a sproutd pool in one local Docker container: the image is the sproutd
  * release with the compiled apps baked in, rebuilt on every deploy, and the
- * apps' data lives in a named volume. Every Worker's port is published on
- * localhost. It is for trying a stack with no server: a redeploy restarts the
- * container, so there is no hot deploy. sproutd's open mode runs code you
- * trust and is not a sandbox.
+ * apps' data lives in a named volume. It is for trying a stack with no
+ * server: a redeploy replaces the container, so there is no hot deploy.
+ * sproutd's open mode runs code you trust and is not a sandbox.
+ *
+ * The image is `linux/amd64` and the engine must be amd64, or the pool must
+ * opt into emulation with `allowEmulation: true`; sproutd under amd64
+ * emulation is untested. Every Worker's port is published on `127.0.0.1`
+ * only, so a Worker answers on this machine and not to the LAN.
+ *
+ * `deploy` waits for the container's `GET /ready` before it returns, like the
+ * SSH host waits for its unit. A container that never answers is removed and
+ * the deploy fails with the last lines of its log; because the replacement
+ * deletes the previous container first, nothing is serving until the next
+ * deploy.
+ *
+ * Every app's `secrets.env` is baked into the image, so the image holds the
+ * apps' secrets (the build context and image are local, 0600/root-owned, and
+ * nothing is pushed to a registry). Each successful deploy removes the tag
+ * the previous container ran, so at most the current image is kept.
+ *
+ * `retainData` (the default) keeps the named volume `sproutd-<name>` when the
+ * pool is destroyed, so a later deploy finds the apps' data again. The volume
+ * is adopted on that next deploy even though `destroy` dropped the state row.
+ * Setting `name` to a volume that belongs to something else makes the pool
+ * adopt that volume too.
  *
  * ### Running Workers locally
  * **Example:** One container on the local Docker engine
  * ```typescript
  * export const Default = SproutdDocker.Container("Default");
+ * ```
+ *
+ * ### Keeping data across a destroy
+ * **Example:** Destroy the pool but keep its named volume
+ * ```typescript
+ * export const Default = SproutdDocker.Container("Default", { retainData: true });
+ * // `alchemy destroy`, then `alchemy deploy`: the apps' data is still there.
+ * ```
+ *
+ * ### Removing the data
+ * **Example:** Delete the named volume with the pool
+ * ```typescript
+ * export const Default = SproutdDocker.Container("Default", { retainData: false });
  * ```
  *
  * @layer
@@ -405,14 +563,14 @@ export const Container = (
         }).pipe(Effect.provide(docker.DockerLive)),
       );
 
-      /** Where a Worker is on the pool: its name and the localhost port it answers on. */
+      /** Where a Worker is on the pool: its name and the loopback port it answers on. */
       const locate = Effect.fn(function* (
         logicalId: string,
         props: { name?: string; port?: number } = {},
       ) {
         const workerName = props.name ?? (yield* stackDnsLabel(logicalId));
         const port = props.port ?? (yield* portOf(workerName));
-        return { name: workerName, port, url: `http://localhost:${port}` };
+        return { name: workerName, port, url: `http://127.0.0.1:${port}` };
       });
 
       /** Place `worker` on the container, bind where it is onto it, and declare what serves it. */
@@ -468,24 +626,36 @@ export const Container = (
               ),
             ),
           );
+          const imageTag = build.hash.pipe(
+            Output.mapEffect((hash) => sha256(`${hash}\n${checksum}\n${dockerfile(version)}`)),
+          );
           const image = yield* docker.Image(`${id}Image`, {
             build: {
               context: dockerDir as unknown as string,
               platform: "linux/amd64",
             },
-            tag: build.hash,
+            // The tag moves with the apps, the release, the Dockerfile template
+            // and the pinned base image: the Container only replaces when its
+            // create args change, so a tag that covered the apps alone would
+            // keep a stale image running after a package or release change.
+            tag: imageTag,
             skipPush: true,
             ...(engineContext === undefined ? {} : { context: engineContext }),
           });
-          // The container mounts the Volume's own name, so the engine deletes the
-          // container before the volume it still holds open.
+          // Adopt the volume this pool left behind: `retainData` keeps it
+          // through `destroy`, which drops the state row, so the next deploy
+          // finds a foreign volume under this pool's deterministic name and
+          // must take it over instead of refusing.
           const data = yield* docker
             .Volume(`${id}Data`, {
               name: volumeName,
               ...(engineContext === undefined ? {} : { context: engineContext }),
             })
-            .pipe(RemovalPolicy.retain(options.retainData !== false));
-          yield* docker.Container(`${id}Container`, {
+            .pipe(
+              RemovalPolicy.retain(options.retainData !== false),
+              adopt(options.retainData !== false),
+            );
+          const container = yield* docker.Container(`${id}Container`, {
             image: image.imageRef,
             ...(engineContext === undefined ? {} : { context: engineContext }),
             entrypoint: `${CURRENT_LINK}/sproutd`,
@@ -495,16 +665,51 @@ export const Container = (
             user: SERVICE_USER,
             workingDirectory: DATA_DIR,
             // sproutd has one listener and routes by `Host`: every Worker's
-            // port publishes it, so each Worker's `url` answers.
+            // port publishes it, on loopback only, so each Worker's `url`
+            // answers and the pool is not reachable from the LAN.
             ports: pool.workers.pipe(
               Output.map((workers) =>
-                workers.map((worker) => ({ external: worker.port, internal: LISTEN_PORT })),
+                [...new Set(workers.map((worker) => worker.port))].map((port) => ({
+                  external: `127.0.0.1:${port}`,
+                  internal: LISTEN_PORT,
+                })),
               ),
             ) as unknown as Docker.Container.PortMapping[],
             volumes: [{ hostPath: data.name, containerPath: DATA_DIR }],
             stopTimeout: `${stopSeconds(options)} seconds`,
+            // The SSH unit's confinement, as Docker expresses it: no
+            // capability, no privilege escalation, a read-only root with a
+            // writable `/tmp`, a pids cap, and tini reaping the daemon's
+            // orphans. sproutd's open mode is not a sandbox, so this wrapper
+            // is the only boundary.
+            capDrop: ["ALL"],
+            noNewPrivileges: true,
+            readOnlyRootFilesystem: true,
+            tmpfs: [{ path: "/tmp", mode: 0o1777 }],
+            pidsLimit: 4096,
+            init: true,
+            // The unit's `Restart=on-failure`.
+            restart: "on-failure",
             start: true,
           });
+          // `docker start` returns before sproutd binds: wait for `/ready` so
+          // the PoolHost contract means the same on Docker as on the SSH host.
+          const containerName = yield* yield* container.name;
+          yield* waitReady({
+            docker: yield* docker.Docker,
+            context: engineContext,
+            pool: id,
+            container: containerName,
+            url: `${located.url}/ready`,
+          }).pipe(Effect.provide(FetchHttpClient.layer));
+          // Every image carries its deploy's secrets; keep only the one the
+          // container runs.
+          yield* pruneImages(
+            yield* docker.Docker,
+            engineContext,
+            yield* yield* image.name,
+            yield* yield* image.tag,
+          );
         }).pipe(Effect.provide(context), Effect.orDie) as Effect.Effect<void>;
 
       // The generic `Self` is the runtime whose Construction phase is running.

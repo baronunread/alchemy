@@ -19,7 +19,9 @@ const stack = Core.scratchStack(testOptions, "SproutdDocker", import.meta.url);
 
 /**
  * Run only against a Docker engine with this suite's own release: the local
- * pool runs an unreleased sproutd, so there is nothing to download.
+ * pool runs an unreleased sproutd, so there is nothing to download. The gate is
+ * the release artifacts, not Docker itself: with them set the suite expects a
+ * daemon (and never skips because one is missing).
  */
 const DOCKER = process.env.SPROUTD_DOCKER === "1";
 const VERSION = process.env.SPROUTD_DOCKER_VERSION ?? "2026.12.22";
@@ -69,22 +71,22 @@ interface Located {
 }
 
 /** Deploy the rooms example and a plain Worker on the local pool. */
-const deployPool = (greeting: string) =>
-  stack.deploy(
-    Effect.gen(function* () {
-      usePool(Pool);
-      const api = yield* Api;
-      const hello = yield* Workerd.Worker("Hello", {
-        main: `${import.meta.dirname}/fixtures/pool/hello.mjs`,
-        isExternal: true,
-        env: { GREETING: greeting },
-      }).pipe(Effect.provide(Pool));
-      return {
-        api: { name: api.workerName, url: api.url },
-        hello: { name: hello.workerName, url: hello.url },
-      };
-    }),
-  );
+const poolProgram = (greeting: string) =>
+  Effect.gen(function* () {
+    usePool(Pool);
+    const api = yield* Api;
+    const hello = yield* Workerd.Worker("Hello", {
+      main: `${import.meta.dirname}/fixtures/pool/hello.mjs`,
+      isExternal: true,
+      env: { GREETING: greeting },
+    }).pipe(Effect.provide(Pool));
+    return {
+      api: { name: api.workerName, url: api.url },
+      hello: { name: hello.workerName, url: hello.url },
+    };
+  });
+
+const deployPool = (greeting: string) => stack.deploy(poolProgram(greeting));
 
 /** Deploy the rooms example alone, on the pool that takes its data with it. */
 const deployEphemeral = () =>
@@ -118,9 +120,9 @@ const curl = (worker: Located, path: string, args: string[] = []) =>
   });
 
 /**
- * Poll a Worker until it answers 200. `docker start` returns before sproutd
- * binds its port, so the first request after an apply can otherwise arrive too
- * early. Bounded at 20s.
+ * Poll a Worker until it answers 200. `deploy` already waits for sproutd's
+ * `/ready`, so this is only a belt against the very first request racing the
+ * Worker's own startup. Bounded at 20s.
  */
 const wait = (worker: Located, path: string) =>
   curl(worker, path).pipe(
@@ -151,24 +153,38 @@ const volumeExists = (name: string) =>
     Effect.map((output) => output.stdout.split("\n").some((line) => line.trim() === name)),
   );
 
-/** Remove the suite's own containers and volumes, after an interrupted run. */
-const clean = (volume: string) =>
+/** Remove the suite's own containers, after an interrupted run. */
+const cleanContainers = (volume: string) =>
   Effect.gen(function* () {
     const ids = yield* containersOn(volume);
     if (ids !== "") {
       yield* docker("rm", "-f", ...ids.split("\n").filter((id) => id !== ""));
     }
+  });
+
+/** Remove the suite's own containers and volumes, after an interrupted run. */
+const clean = (volume: string) =>
+  Effect.gen(function* () {
+    yield* cleanContainers(volume);
     yield* docker("volume", "rm", "-f", volume);
   });
+
+/** The host side of every port the pool publishes, as `docker ps` reports it. */
+const publishedPorts = (volume: string) =>
+  docker("ps", "--filter", `volume=${volume}`, "--format", "{{.Ports}}").pipe(
+    Effect.map((output) => output.stdout.trim()),
+  );
 
 describe.skipIf(!DOCKER)("sproutd on Docker", () => {
   beforeAll(
     Effect.gen(function* () {
       if (process.env.NO_DESTROY) return;
-      // A destroyed pool keeps its volume, so a volume of this name may be
-      // left from an earlier run: take it, and the state rows that point at it.
+      // Drop the state rows. The pool's volume is deliberately left in place:
+      // a destroyed pool keeps it, and the next deploy has to adopt it (B2).
       yield* stack.destroy().pipe(Effect.ignore);
-      yield* clean(POOL_VOLUME);
+      // A container from an interrupted run would hold the pool's ports; the
+      // volume it mounts is the one the deploy adopts.
+      yield* cleanContainers(POOL_VOLUME);
       yield* clean(EPHEMERAL_VOLUME);
     }),
     { timeout: 120_000 },
@@ -186,8 +202,13 @@ describe.skipIf(!DOCKER)("sproutd on Docker", () => {
     "deploys the rooms example and a plain Worker, redeploys onto the same volume, and destroys",
     Effect.gen(function* () {
       const first = yield* deployPool("hello");
-      expect(first.api.url).toMatch(/^http:\/\/localhost:\d+$/);
-      expect(first.hello.url).toMatch(/^http:\/\/localhost:\d+$/);
+      expect(first.api.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(first.hello.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+
+      // The Worker ports are published on loopback only, never on the LAN.
+      const published = yield* publishedPorts(POOL_VOLUME);
+      expect(published).toContain("127.0.0.1:");
+      expect(published).not.toContain("0.0.0.0:");
 
       // The plain Worker answers on its own port, and sproutd routes it by name.
       yield* wait(first.hello, "/");
@@ -216,8 +237,26 @@ describe.skipIf(!DOCKER)("sproutd on Docker", () => {
       expect(kept.endsWith("\n200"), kept).toBe(true);
       expect(kept).toContain('"text":"hi"');
 
+      // An unchanged redeploy is a no-op: the context is identical, so the
+      // image id is cached and the Container's create args do not change.
+      const plan = yield* stack.plan(poolProgram("hej"));
+      expect(plan.resources["PoolImage"]?.action).toBe("noop");
+      expect(plan.resources["PoolContainer"]?.action).toBe("noop");
+
       // The container goes with the stack, and the volume stays by default.
       expect(yield* containersOn(POOL_VOLUME)).not.toBe("");
+      yield* stack.destroy();
+      expect(yield* containersOn(POOL_VOLUME)).toBe("");
+      expect(yield* volumeExists(POOL_VOLUME)).toBe(true);
+
+      // `destroy` dropped the state row but kept the volume: the next deploy
+      // adopts it, so the room's messages are still there.
+      const third = yield* deployPool("hej");
+      yield* wait(third.api, "/rooms/a7");
+      const survived = yield* curl(third.api, "/rooms/a7");
+      expect(survived.endsWith("\n200"), survived).toBe(true);
+      expect(survived).toContain('"text":"hi"');
+
       yield* stack.destroy();
       expect(yield* containersOn(POOL_VOLUME)).toBe("");
       expect(yield* volumeExists(POOL_VOLUME)).toBe(true);
