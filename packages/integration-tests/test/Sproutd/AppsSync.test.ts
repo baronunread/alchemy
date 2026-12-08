@@ -532,7 +532,9 @@ it.effect(
       expect(result._tag).toBe("Failure");
       if (result._tag === "Failure") {
         expect(result.failure._tag).toBe("Sproutd.AppsSyncFailed");
-        expect(result.failure.step).toBe("secrets");
+        if (result.failure._tag === "Sproutd.AppsSyncFailed") {
+          expect(result.failure.step).toBe("secrets");
+        }
         expect(result.failure.message).not.toContain("two");
       }
     }).pipe(Effect.provide(services)),
@@ -568,4 +570,71 @@ it.live.skipIf(!box)(
       if (other._tag === "Failure") expect(other.failure._tag).toBe("Sproutd.HostKeyMismatch");
     }).pipe(Effect.provide(services)),
   { tags: ["local", "provider:sproutd"], timeout: 60_000 },
+);
+
+it.live.skipIf(!box)(
+  "never reads a file of the daemon's state folder as root, so a planted link leaks nothing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scratch = yield* fs.makeTempDirectory({ prefix: "sproutd-h1-" });
+      const stateDir = path.join(scratch, "state");
+      const secret = path.join(scratch, "root-only");
+      const socket = path.join(scratch, "fake-admin.sock");
+      const marker = `root-only-${Date.now()}`;
+      const ssh = yield* openBoxSsh({
+        host: "127.0.0.1",
+        user: config.user,
+        privateKey: yield* fs.readFileString(config.keyPath),
+      });
+
+      // A listener standing in for the daemon's socket: it records every
+      // header it is sent, as a `sproutd` process pointing admin.path at its
+      // own socket would.
+      const seen: string[] = [];
+      const server = http.createServer((request, response) => {
+        seen.push(JSON.stringify(request.headers));
+        response.setHeader("content-type", "application/json");
+        response.end("[]");
+      });
+      yield* Effect.callback<void>((resume) => {
+        server.listen(socket, () => resume(Effect.void));
+      });
+
+      const run = Effect.gen(function* () {
+        // What a `sproutd` process can do in its own state folder: link the
+        // token at a root-only file, and name its own socket.
+        yield* ssh.exec(
+          [
+            `chmod 0755 '${scratch}'`,
+            `chmod 0666 '${socket}'`,
+            `sudo -n sh -c "umask 077; printf '%s\\n' '${marker}' > '${secret}'"`,
+            `sudo -n install -d -m 0700 -o sproutd -g sproutd '${stateDir}'`,
+            `sudo -n -u sproutd ln -s '${secret}' '${stateDir}/admin.token'`,
+            `printf '%s' '${socket}' | sudo -n -u sproutd tee '${stateDir}/admin.path' >/dev/null`,
+          ].join(" && "),
+        );
+        const result = yield* syncApps({
+          ssh,
+          appsDir: path.join(scratch, "apps"),
+          releasesDir: path.join(scratch, "releases"),
+          apps: [],
+          removeMissing: false,
+          host: "127.0.0.1",
+          stateDir,
+          timeoutMs: 3_000,
+        }).pipe(Effect.result);
+        // The call fails (sproutd cannot read the file), and the file never left the box.
+        expect(result._tag).toBe("Failure");
+        expect(seen.join("\n")).not.toContain(marker);
+      });
+
+      yield* run.pipe(
+        Effect.ensuring(Effect.sync(() => server.close())),
+        Effect.ensuring(ssh.exec(`sudo -n rm -rf '${scratch}'`).pipe(Effect.ignore)),
+        Effect.ensuring(ssh.close),
+      );
+    }).pipe(Effect.provide(services)),
+  { tags: ["local", "provider:sproutd"], timeout: 120_000 },
 );

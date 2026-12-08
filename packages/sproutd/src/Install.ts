@@ -1,6 +1,7 @@
 import { isResolved } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
+import { Stack } from "alchemy/Stack";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -8,8 +9,9 @@ import type * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
-import { type BoxSsh, openBoxSsh } from "./internal/BoxSsh.ts";
+import { type BoxSsh, openBoxSsh, openBoxSshForDelete, reachabilityOf } from "./internal/BoxSsh.ts";
 import {
+  BoxClaimed,
   ChecksumError,
   HostKeyMismatch,
   InstallFailed,
@@ -81,6 +83,16 @@ export interface InstallProps {
    * @default true
    */
   retainData?: boolean;
+  /**
+   * Whether this stack creates the box and deletes it with the install (a
+   * pool Layer that creates its Server sets it). A box that does not answer
+   * SSH at delete time is then taken as gone with its Server. Otherwise only
+   * a name that no longer resolves counts as gone, and a timeout fails the
+   * delete with `Sproutd.BoxUnreachable` (`SPROUTD_DELETE_UNREACHABLE=1`
+   * drops the state row anyway).
+   * @default false
+   */
+  ownsBox?: boolean;
 }
 
 /** What {@link Install} produces. */
@@ -95,6 +107,11 @@ export interface InstallAttributes {
   dataDir: string;
   /** The box's SSH host key, `"<type> <base64>"`: pinned for every later deploy and the delete. */
   hostKey: string;
+  /**
+   * The pool that claims the box, `<stack>/<stage>/<id>`, as written to
+   * `/opt/sproutd/.owner`: one box hosts one pool.
+   */
+  owner: string;
 }
 
 /** The resource type of {@link Install}. */
@@ -242,6 +259,7 @@ const reconcileBox = Effect.fn(function* (input: {
   readonly listen: string;
   readonly port: number;
   readonly extraPorts: ReadonlyArray<number>;
+  readonly owner: string;
 }) {
   const probe = yield* probeBox(input.ssh, input.host, input.user);
 
@@ -313,6 +331,7 @@ const reconcileBox = Effect.fn(function* (input: {
         probeHost: Unit.probeHost(input.listen),
         port: input.port,
         sudo: probe.sudo,
+        owner: input.owner,
       }),
       { timeoutMs: INSTALL_TIMEOUT_MS },
     )
@@ -320,6 +339,17 @@ const reconcileBox = Effect.fn(function* (input: {
       Effect.mapError((error) => {
         const stderr = error.stderr ?? "";
         const said = valuesOf(stderr);
+        if (said.owner_conflict !== undefined) {
+          return new BoxClaimed({
+            host: input.host,
+            owner: said.owner_conflict,
+            claimant: input.owner,
+            message:
+              `'${input.host}' is claimed by sproutd pool '${said.owner_conflict}', not '${input.owner}'. ` +
+              `One box hosts one pool: each one owns the one sproutd.service and every app in the ` +
+              `watched folder. Give this pool its own box. Nothing was changed.`,
+          });
+        }
         const rolledBackTo = said.rolled_back;
         const rollbackFailed = said.rollback_failed;
         const reason =
@@ -351,6 +381,7 @@ const reconcileBox = Effect.fn(function* (input: {
     appsDir: Unit.APPS_DIR,
     dataDir: Unit.DATA_DIR,
     hostKey: input.ssh.hostKey,
+    owner: input.owner,
   } satisfies InstallAttributes;
 });
 
@@ -359,14 +390,21 @@ const openFailure = (host: string) => (error: { readonly _tag: string } & object
   error instanceof HostKeyMismatch ? error : sshFailure(error as { stderr?: string }, "connect");
 
 /**
- * Whether `ssh`'s stderr says the box no longer exists or answers at all (not
- * a refusal, a timeout of one step, or a key). Linux's ssh says `Connection
- * timed out`, macOS's says `Operation timed out`.
+ * Whether a delete may take a box `ssh` could not reach as gone, from its
+ * stderr: a name that no longer resolves always; a timeout, no route or an
+ * unreachable network only when the stack owns the box (`ownsBox`) or the
+ * delete is forced. A refusal or a key never.
  */
-export const boxIsGone = (stderr: string) =>
-  /Could not resolve hostname|Name or service not known|No route to host|Network is unreachable|Connection timed out|Operation timed out/i.test(
-    stderr,
+export const boxIsGone = (
+  stderr: string,
+  options: { readonly ownsBox?: boolean; readonly force?: boolean } = {},
+) => {
+  const kind = reachabilityOf(stderr);
+  return (
+    kind === "gone" ||
+    (kind === "unreachable" && (options.ownsBox === true || options.force === true))
   );
+};
 
 /**
  * sproutd installed on a Linux x86-64 box over SSH, as a systemd unit that
@@ -420,6 +458,10 @@ export const InstallProvider = () =>
   Provider.effect(
     Install,
     Effect.gen(function* () {
+      const stack = yield* Stack;
+      /** The pool an install claims its box for: stable across deploys of this resource. */
+      const ownerOf = (id: string) =>
+        `${stack.name}/${stack.stage}/${id}`.replace(/[\u0000-\u001f\u007f]/g, "");
       // The services the SSH session needs, taken once when the provider is
       // built: the lifecycle operations then require nothing themselves, and
       // the layer requires the stack's own services (as every provider does).
@@ -431,7 +473,7 @@ export const InstallProvider = () =>
         | Scope.Scope
       >();
 
-      const reconcile = Effect.fn(function* ({ news, output }: ReconcileInput) {
+      const reconcile = Effect.fn(function* ({ id, news, output }: ReconcileInput) {
         const host = news.host;
         const version = news.version;
         const refuse = (message: string) => new InstallFailed({ host, step: "validate", message });
@@ -513,6 +555,7 @@ export const InstallProvider = () =>
             listen,
             port,
             extraPorts,
+            owner: ownerOf(id),
           }),
           ssh.close,
         );
@@ -521,25 +564,26 @@ export const InstallProvider = () =>
       // A delete removes the install, or fails: a box that answers but cannot
       // be cleaned (a changed host key, a refused login, a failed script) keeps
       // its state row, so sproutd is never left running unseen. Only a box
-      // that no longer resolves or answers at all counts as already gone.
-      const remove = Effect.fn(function* ({ olds, output }: DeleteInput) {
+      // whose name no longer resolves, or that does not answer and is deleted
+      // with the stack (`ownsBox`), counts as already gone; any other box
+      // that does not answer fails with `Sproutd.BoxUnreachable`. A box
+      // another pool claims is left as it is.
+      const remove = Effect.fn(function* ({ id, olds, output }: DeleteInput) {
         const props = olds as InstallProps | undefined;
         if (props === undefined) return;
         const host = props.host;
         const user = userOf(props);
-        const opened = yield* openBoxSsh({
+        const ssh = yield* openBoxSshForDelete({
           host,
           user,
           privateKey: privateKeyOf(props),
           hostKey: props.hostKey ?? output?.hostKey,
-        }).pipe(Effect.result);
-        if (opened._tag === "Failure") {
-          const error = opened.failure;
-          if (error instanceof HostKeyMismatch) return yield* error;
-          if (boxIsGone(error.stderr ?? error.message)) return;
-          return yield* sshFailure(error, "connect");
-        }
-        const ssh = opened.success;
+          ownsBox: props.ownsBox,
+        }).pipe(
+          Effect.catchTag("Hetzner.SshError", (error) => Effect.fail(sshFailure(error, "connect"))),
+        );
+        if (ssh === undefined) return;
+        const owner = output?.owner ?? ownerOf(id);
         return yield* Effect.ensuring(
           Effect.gen(function* () {
             const probe = yield* ssh
@@ -555,22 +599,29 @@ export const InstallProvider = () =>
                   `sudo: sproutd's unit and folders cannot be removed.`,
               });
             }
-            yield* ssh
+            const deleted = yield* ssh
               .run(
                 Unit.deleteScript({
                   retainData: props.retainData ?? true,
                   sudo: values.privilege === "sudo",
+                  owner,
                 }),
                 { timeoutMs: STEP_TIMEOUT_MS },
               )
               .pipe(Effect.mapError((error) => sshFailure(error, "delete sproutd")));
+            const foreign = valuesOf(deleted.stdout).foreign;
+            if (foreign !== undefined) {
+              yield* Effect.logWarning(
+                `'${host}' is claimed by sproutd pool '${foreign}', not '${owner}': its sproutd was left as it is.`,
+              );
+            }
           }),
           ssh.close,
         );
       });
 
       return Install.Provider.of({
-        stables: ["unitName", "appsDir", "dataDir"],
+        stables: ["unitName", "appsDir", "dataDir", "owner"],
         // There is no API that lists sproutd installs on boxes we do not know
         // about: an empty list is the honest answer. State rows still delete.
         list: () => Effect.succeed([]),

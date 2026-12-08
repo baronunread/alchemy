@@ -24,8 +24,11 @@
  *   is never readable by anyone else, not even for a moment;
  * - one sync at a time holds a `flock` on the box for its whole run (a held
  *   SSH session, so a deploy machine that dies releases it);
- * - the operator token is read on the box and handed to `curl` on stdin,
+ * - the operator token is read on the box as `sproutd`, never as root (the
+ *   state folder is the daemon's to write), and handed to `curl` on stdin,
  *   never on a command line;
+ * - the apps and releases folders are root's, and anything in them root did
+ *   not make is removed before a sync writes there;
  * - `timeoutMs` is a deadline for the reload and the probe together.
  *
  * The content hash that names a release covers the module, the wrangler file,
@@ -50,7 +53,8 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import type { BoxSsh } from "./BoxSsh.ts";
-import { AppsSyncFailed } from "./Errors.ts";
+import { AppsSyncFailed, BoxClaimed } from "./Errors.ts";
+import { OWNER_FILE } from "./Unit.ts";
 
 /** One compiled app to put on the box. */
 export interface AppToSync {
@@ -89,6 +93,19 @@ export interface AppsSyncOptions {
   readonly stateDir?: string;
   /** The deadline for the reload and for every app to report its new version. @default 60000 */
   readonly timeoutMs?: number;
+  /**
+   * A sync that deploys nothing (a delete) succeeds once the links are gone
+   * when the daemon is not there to ask: no `sproutd` user, no operator
+   * socket, or nothing listening on it. A daemon that answers must reload.
+   * @default false
+   */
+  readonly daemonMayBeGone?: boolean;
+  /**
+   * The pool that owns the box, as `Sproutd.Install` claimed it in
+   * `/opt/sproutd/.owner`: a box claimed by another pool is refused before
+   * anything is written. Unset, no claim is checked.
+   */
+  readonly owner?: string;
 }
 
 /** The state directory `Sproutd.Install` makes, and the one `/var/lib/sproutd/admin.*` lives in. */
@@ -346,17 +363,46 @@ const releaseOwner = (entry: string) => {
 
 /**
  * A call to the operator API. The daemon answers only its own user (it checks
- * the peer of its socket), so the script, running as root, reads the socket
- * path and the token and runs `curl` as `sproutd` through `runuser`. The
- * token goes to `curl` on stdin (`-H @-`) from the shell's own `printf`, so
- * it is never in any process's arguments.
+ * the peer of its socket), and the state directory is the daemon's to write,
+ * so the whole call runs as `sproutd` through `runuser`: root never opens a
+ * file there. A `sproutd` process that points `admin.token` at `/etc/shadow`
+ * makes this call fail, never read the file. The token goes to `curl` on
+ * stdin (`-H @-`) from the shell's own `printf`, so it is never in any
+ * process's arguments.
  */
-const apiScript = (stateDir: string, method: "GET" | "POST", route: string) =>
+export const apiScript = (stateDir: string, method: "GET" | "POST", route: string) =>
   [
     "set -eu",
-    `sock="$(cat ${quote(`${stateDir}/admin.path`)})"`,
-    `printf 'Authorization: Bearer %s\\n' "$(cat ${quote(`${stateDir}/admin.token`)})" |`,
-    `  runuser -u sproutd -- curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
+    `runuser -u sproutd -- sh -c ${quote(
+      [
+        "set -eu",
+        `token="$(cat "$1/admin.token")"`,
+        `sock="$(cat "$1/admin.path")"`,
+        `printf 'Authorization: Bearer %s\\n' "$token" |`,
+        `  curl -fsS --max-time ${API_TIMEOUT_SECONDS} -X ${method} -H @- --unix-socket "$sock" ${quote(`http://sproutd${route}`)}`,
+      ].join("\n"),
+    )} sh ${quote(stateDir)}`,
+    "",
+  ].join("\n");
+
+/**
+ * Whether the daemon is there to ask at all, run as `sproutd`: `daemon=absent`
+ * when there is no `sproutd` user, no operator socket, or nothing listening on
+ * it (curl's exit 7), else `daemon=up`. A delete of a box whose daemon is gone
+ * removes the links and needs no reload; one whose daemon answers must reload.
+ */
+const daemonScript = (stateDir: string) =>
+  [
+    "set -eu",
+    "if ! id -u sproutd >/dev/null 2>&1; then echo daemon=absent; exit 0; fi",
+    `runuser -u sproutd -- sh -c ${quote(
+      [
+        `sock="$(cat "$1/admin.path" 2>/dev/null || true)"`,
+        `if [ -z "$sock" ] || [ ! -S "$sock" ]; then echo daemon=absent; exit 0; fi`,
+        `rc=0; curl -sS --max-time ${API_TIMEOUT_SECONDS} -o /dev/null --unix-socket "$sock" http://sproutd/apps 2>/dev/null || rc=$?`,
+        `if [ "$rc" = 7 ]; then echo daemon=absent; else echo daemon=up; fi`,
+      ].join("\n"),
+    )} sh ${quote(stateDir)}`,
     "",
   ].join("\n");
 
@@ -403,7 +449,7 @@ const pairsOf = (stdout: string) =>
  */
 export const syncApps = (
   options: AppsSyncOptions,
-): Effect.Effect<SyncResult, AppsSyncFailed, SshServices> =>
+): Effect.Effect<SyncResult, AppsSyncFailed | BoxClaimed, SshServices> =>
   Effect.gen(function* () {
     const ssh = options.ssh;
     const host = options.host ?? ssh.host;
@@ -482,12 +528,27 @@ export const syncApps = (
 
     // Both folders must exist and be one filesystem: the swap is one atomic
     // rename of a symlink, and a rename cannot cross filesystems.
+    //
+    // Root writes both folders (links, release folders, markers, the naming
+    // key, the lock), so neither may be the daemon's: a `sproutd` process
+    // that could plant a link there would turn each of those writes into a
+    // root write of any file. Both are made `root:sproutd 0755` (the daemon
+    // only reads them), and anything in them root did not make (left by an
+    // earlier install that gave them to `sproutd`) is removed before the
+    // first write.
     const lock = `${releasesDir}/.lock`;
     const devices = yield* box(
       "prepare",
       [
         "set -eu",
-        `mkdir -p ${quote(appsDir)} ${quote(releasesDir)}`,
+        `if getent group sproutd >/dev/null 2>&1; then group=sproutd; else group=root; fi`,
+        `for dir in ${quote(appsDir)} ${quote(releasesDir)}; do`,
+        `  if [ -L "$dir" ]; then echo "$dir is a symlink; the apps and releases folders must be real folders" >&2; exit 1; fi`,
+        `  mkdir -p -- "$dir"`,
+        `  chown "root:$group" "$dir"`,
+        `  chmod 0755 "$dir"`,
+        `  find "$dir" -mindepth 1 -maxdepth 1 ! -user root -exec rm -rf -- {} +`,
+        `done`,
         `touch ${quote(lock)}`,
         `stat -c %d ${quote(releasesDir)} ${quote(appsDir)}`,
       ].join("\n"),
@@ -535,6 +596,7 @@ export const syncApps = (
         `  mv -f ${quote(`${key}.new`)} ${quote(key)}`,
         `fi`,
         `printf 'key=%s\\n' "$(cat ${quote(key)})"`,
+        `if [ -f ${quote(OWNER_FILE)} ]; then printf 'owner=%s\\n' "$(cat ${quote(OWNER_FILE)})"; fi`,
         ...[...names].flatMap((name) => [
           `if [ -L ${quote(`${appsDir}/${name}`)} ]; then printf 'link=%s=%s\\n' ${quote(name)} "$(readlink -- ${quote(`${appsDir}/${name}`)})"; fi`,
           `if [ -f ${quote(`${releasesDir}/.verified-${name}`)} ]; then printf 'verified=%s=%s\\n' ${quote(name)} "$(cat ${quote(`${releasesDir}/.verified-${name}`)})"; fi`,
@@ -544,12 +606,14 @@ export const syncApps = (
       ].join("\n"),
     );
     let namingKey = "";
+    let claimedBy: string | undefined;
     const links = new Map<string, string>();
     const verified = new Map<string, string>();
     const releaseEntries: string[] = [];
     const appEntries: string[] = [];
     for (const [k, v] of pairsOf(inspect.stdout)) {
       if (k === "key") namingKey = v.trim();
+      else if (k === "owner") claimedBy = v.trim();
       else if (k === "link" || k === "verified") {
         const at = v.indexOf("=");
         (k === "link" ? links : verified).set(v.slice(0, at), v.slice(at + 1).trim());
@@ -561,6 +625,18 @@ export const syncApps = (
         host,
         step: "prepare",
         message: `the box's naming key in ${key} is unreadable`,
+      });
+    }
+    // One box, one pool: this sync removes every app it does not list, so a
+    // box another pool claimed is left alone.
+    if (options.owner !== undefined && claimedBy !== undefined && claimedBy !== options.owner) {
+      return yield* new BoxClaimed({
+        host,
+        owner: claimedBy,
+        claimant: options.owner,
+        message:
+          `'${host}' is claimed by sproutd pool '${claimedBy}', not '${options.owner}'. One box hosts ` +
+          `one pool: each one owns every app sproutd serves there. Give this pool its own box.`,
       });
     }
     const prepared = yield* Effect.forEach(read, (one) => nameRelease(one, namingKey));
@@ -705,6 +781,18 @@ export const syncApps = (
       Effect.catch((error) => Effect.succeed(messageOf(error))),
     );
 
+    // A delete may find the daemon already gone (stopped, half-removed, no
+    // `sproutd` user): with nothing serving, removing the links is the whole
+    // job. A daemon that answers must still reload and confirm.
+    if (options.daemonMayBeGone === true && deployed.length === 0) {
+      const daemon = yield* box("probe", daemonScript(stateDir), {
+        timeoutMs: (API_TIMEOUT_SECONDS + 10) * 1000,
+      });
+      if (daemon.stdout.includes("daemon=absent")) {
+        return { deployed, unchanged, removed: removedNames };
+      }
+    }
+
     // Nothing changed: one look, and a reload only if the box drifted from
     // what was last confirmed (a daemon restart, a failed reload).
     if (deployed.length === 0 && removedNames.length === 0) {
@@ -713,17 +801,26 @@ export const syncApps = (
     }
 
     // The reload is inline: when it answers, the daemon has applied (or
-    // refused) every change. Then the probe, until every app serves its new
-    // version. Both together get `timeoutMs`, a real deadline.
+    // refused) every change. It must succeed: a secrets-only change keeps the
+    // module's version, so the probe alone cannot tell a reload that applied
+    // it from one that failed, and the old secret would keep serving. A failed
+    // reload is retried. Then the probe, until every app serves its new
+    // version. All of it together gets `timeoutMs`, a real deadline.
     const interval = Math.min(PROBE_INTERVAL_MS, Math.max(1, timeoutMs));
+    let reloadFailure: string | undefined;
     const confirm = Effect.gen(function* () {
-      const reload = yield* box("reload", apiScript(stateDir, "POST", "/reload"), {
+      const reloadOnce = box("reload", apiScript(stateDir, "POST", "/reload"), {
         timeoutMs: (API_TIMEOUT_SECONDS + 10) * 1000,
       }).pipe(
         Effect.as(undefined),
         Effect.catch((error) => Effect.succeed(messageOf(error))),
       );
-      let why = reload === undefined ? yield* probeOnce : `the reload failed: ${reload}`;
+      reloadFailure = yield* reloadOnce;
+      while (reloadFailure !== undefined) {
+        yield* Effect.sleep(Duration.millis(interval));
+        reloadFailure = yield* reloadOnce;
+      }
+      let why = yield* probeOnce;
       while (why !== undefined) {
         yield* Effect.sleep(Duration.millis(interval));
         why = yield* probeOnce;
@@ -735,16 +832,19 @@ export const syncApps = (
       Effect.timeoutOrElse({
         duration: Duration.millis(timeoutMs),
         orElse: () =>
-          probeOnce.pipe(
-            Effect.timeoutOrElse({
-              duration: Duration.seconds(API_TIMEOUT_SECONDS + 10),
-              orElse: () => Effect.succeed("the operator API did not answer" as string | undefined),
-            }),
-            Effect.map((why) => {
-              lastWhy = why ?? "it answered only after the deadline";
-              return lastWhy as string | undefined;
-            }),
-          ),
+          reloadFailure !== undefined
+            ? Effect.succeed(`the reload failed: ${reloadFailure}` as string | undefined)
+            : probeOnce.pipe(
+                Effect.timeoutOrElse({
+                  duration: Duration.seconds(API_TIMEOUT_SECONDS + 10),
+                  orElse: () =>
+                    Effect.succeed("the operator API did not answer" as string | undefined),
+                }),
+                Effect.map((why) => {
+                  lastWhy = why ?? "it answered only after the deadline";
+                  return lastWhy as string | undefined;
+                }),
+              ),
       }),
     );
 

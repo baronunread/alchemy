@@ -6,8 +6,9 @@
  *
  * `host` places a Worker, binds where it is onto it, and declares what
  * serves it: the Workers of the pool are collected on a `Workerd.Pool`,
- * checked against what sproutd runs, then `Sproutd.Install` puts sproutd
- * on the box and `Sproutd.Apps` compiles and hot-deploys every Worker.
+ * checked against what sproutd runs, then `Sproutd.Build` compiles every
+ * Worker for the version, `Sproutd.Install` puts that version on the box
+ * (only once every app compiled), and `Sproutd.Apps` hot-deploys them.
  *
  * Keep every heavy import (`@alchemy.run/hetzner`, the bundler, the kit)
  * behind the deploy-time branch and load it with a dynamic `import()`:
@@ -29,6 +30,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import { Apps, type KitSource } from "../Apps.ts";
+import { Build } from "../Build.ts";
 import { Install, type InstallProps } from "../Install.ts";
 import type { Providers } from "../Providers.ts";
 import { PoolOptionRefused } from "./Errors.ts";
@@ -113,6 +115,12 @@ export interface SproutdBox {
    * and the delete hold to it.
    */
   readonly hostKey?: Input<string> | undefined;
+  /**
+   * Whether the pool's host creates the box and deletes it with the stack (a
+   * Hetzner Server): a box that does not answer SSH at delete time is then
+   * taken as gone with it. A box you have is never assumed gone.
+   */
+  readonly ownsBox?: boolean | undefined;
 }
 
 /** Refuse the settings sproutd cannot honour, before anything is created. */
@@ -163,7 +171,7 @@ export const checkWorkers = (workers: ReadonlyArray<WorkerDescription>) =>
 /** The `Sproutd.Install` a pool declares for its box, from its settings. */
 export const installProps = (
   settings: SproutdPoolSettings,
-  box: { readonly user: string },
+  box: { readonly user: string; readonly ownsBox?: boolean | undefined },
 ): Omit<InstallProps, "host" | "privateKey" | "experimental"> => {
   const limits = {
     memoryMb: settings.memoryMb,
@@ -182,6 +190,7 @@ export const installProps = (
       ? {}
       : { shutdownDelayMs: Math.round(settings.stopTimeout * 1000) }),
     ...(settings.retainData === undefined ? {} : { retainData: settings.retainData }),
+    ...(box.ownsBox === true ? { ownsBox: true } : {}),
   };
 };
 
@@ -255,11 +264,40 @@ export const makeSproutdPool = <Req = never>(options: {
           // Checked before the install: a Worker sproutd cannot run stops the
           // deploy before anything is written to the box.
           const experimental = pool.workers.pipe(Output.mapEffect(checkWorkers));
+          const compile = options.settings.compile;
+          const version = options.settings.version ?? DEFAULT_SPROUTD_VERSION;
+          // Every app compiled for the version before the install switches the
+          // box to it: a kit that cannot be fetched or an app that does not
+          // compile leaves the box serving the version it runs.
+          const build = yield* Build(`${options.id}Build`, {
+            pool: name,
+            version,
+            ...(compile === undefined ? {} : { compile }),
+            ...(options.settings.kit === undefined ? {} : { kit: options.settings.kit }),
+            workers: pool.workers as unknown as WorkerDescription[],
+            ...(compile === "box"
+              ? {
+                  host: box.host as unknown as string,
+                  user: box.user,
+                  privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
+                  ...(box.hostKey === undefined
+                    ? {}
+                    : { hostKey: box.hostKey as unknown as string }),
+                }
+              : {}),
+          });
           const install = yield* Install(`${options.id}Install`, {
             ...installProps(options.settings, box),
+            // The build's version: the install waits for every app to compile.
+            version: build.version as unknown as string,
             host: box.host as unknown as string,
             privateKey: box.privateKey as unknown as Redacted.Redacted<string>,
-            ...(box.hostKey === undefined ? {} : { hostKey: box.hostKey as unknown as string }),
+            // A compile on the box was first contact: hold the install to the key it recorded.
+            ...(box.hostKey !== undefined
+              ? { hostKey: box.hostKey as unknown as string }
+              : compile === "box"
+                ? { hostKey: build.hostKey as unknown as string }
+                : {}),
             experimental: experimental as unknown as boolean,
           });
           yield* Apps(`${options.id}Apps`, {
@@ -273,12 +311,16 @@ export const makeSproutdPool = <Req = never>(options: {
             // for the install to switch, and the apps are compiled for it.
             version: install.version,
             appsDir: install.appsDir,
+            // One box, one pool: the apps hold to the claim the install made.
+            owner: install.owner,
+            ...(box.ownsBox === true ? { ownsBox: true } : {}),
             pool: name,
             ...(options.settings.compile === undefined
               ? {}
               : { compile: options.settings.compile }),
             ...(options.settings.kit === undefined ? {} : { kit: options.settings.kit }),
             workers: pool.workers as unknown as WorkerDescription[],
+            build: build.hash as unknown as string,
           });
         }).pipe(Effect.provide(context), Effect.orDie) as Effect.Effect<void>;
 

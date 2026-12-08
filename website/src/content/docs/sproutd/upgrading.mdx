@@ -19,9 +19,9 @@ Change it, deploy, and the pool replaces the release on the box. The package doe
 
 A compiled app is tied to the runtime generation it was built against: one release's runtime can load only modules built for it, so a new release needs new modules for every app.
 
-The pool installs the new release and restarts the service on it, then compiles every app with the new generation's kit and copies each one in. The apps are down while they compile, because the new binary cannot load the old modules. With one compile at a time, expect about 40 seconds or more per Effect Worker.
+The pool compiles every app with the new generation's kit first, while the box keeps serving the release it runs. With one compile at a time, expect about 40 seconds or more per Effect Worker. Only when every app compiled does it install the new release and restart on it, then copy the new apps in. A kit it cannot fetch or verify, or an app that does not compile, fails the deploy before anything on the box changes.
 
-That is the cost of a bump: a box with many Workers spends minutes with its apps down.
+The apps are down from the restart until their new modules are copied in, because the new binary cannot load the old ones: an upload and a reload, not a compile.
 
 The compile cache is keyed by kit version too, so the first deploy after a bump compiles everything once even if nothing else changed.
 
@@ -34,9 +34,15 @@ The pool:
 - points `/opt/sproutd/current` at it;
 - restarts the `sproutd` service once, and waits until it answers on `/ready`.
 
-The restart stops the apps, and they stay down until their new modules are compiled and copied in: the new binary cannot load modules built for the previous generation. Before it exits, sproutd goes on accepting for its shutdown delay and finishes the requests it holds. Put a proxy in front of the box if an outage of that length is not acceptable.
+The restart stops the apps, and they stay down until their new modules, already compiled, are copied in: the new binary cannot load modules built for the previous generation. Before it exits, sproutd goes on accepting for its shutdown delay and finishes the requests it holds. Put a proxy in front of the box if an outage of that length is not acceptable.
 
 Then the apps are copied in, and sproutd swaps each one between requests.
+
+## When a deploy fails
+
+- **The release does not answer `/ready`.** The pool puts the last release that did back, with its unit, and restarts it. The deploy fails with `Sproutd.InstallFailed`, whose `rolledBackTo` names that release, and the apps keep running on it.
+- **The new apps do not load.** Each app the deploy swapped is put back on the release it served. When the deploy also changed `version`, the box goes back to the release it ran before, with those apps, and keeps the new one pending. The deploy fails and says so; the next deploy switches to the new release again and retries its apps.
+- **A Worker fails to load in a routine deploy.** Its previous release keeps serving, and the next deploy checks it again.
 
 ## What stays
 
@@ -56,7 +62,7 @@ Apps are compiled for that generation too, and are down for it, as in an upgrade
 
 ## A version the pool doesn't know
 
-The pool only installs a release whose SHA-256 it has pinned, and only compiles with a kit it can verify. Naming a version with no entry is refused, with the version in the error, before anything is downloaded. Upgrade `@alchemy.run/sproutd` to a package that knows the release you want.
+The pool only installs a release whose SHA-256 it has pinned, and only compiles with a kit it can verify. Naming a version with no pinned release or kit checksum is refused, with the version in the error, before the box changes: the kit is checked while the apps compile, before the install. Upgrade `@alchemy.run/sproutd` to a package that knows the release you want.
 
 ## Removing a Worker
 
