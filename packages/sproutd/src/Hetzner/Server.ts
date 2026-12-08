@@ -114,6 +114,8 @@ export const Server = (
           host: server.ipv4 as unknown as string,
           user: "root",
           privateKey: server.privateKey as unknown as Input<Redacted.Redacted<string>>,
+          // The Server is this stack's: deleted with it, it stops answering.
+          ownsBox: true,
         };
       }),
   });

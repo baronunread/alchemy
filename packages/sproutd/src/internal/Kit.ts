@@ -30,6 +30,10 @@ export type KitHost = "linux-x64" | "linux-arm64" | "macos-arm64" | "macos-x64";
  */
 export const KIT_CHECKSUMS: Readonly<Record<string, string>> = {};
 
+/** The kit checksum pinned for `version`, own entries only (`"constructor"` is not a version). */
+export const pinnedKitChecksum = (version: string): string | undefined =>
+  Object.hasOwn(KIT_CHECKSUMS, version) ? KIT_CHECKSUMS[version] : undefined;
+
 /** The kit's `manifest.json`: what this module reads of it, and what a compile cache is keyed by. */
 export interface KitManifest {
   /** The release's date version, e.g. `2026.12.22`. */
@@ -360,7 +364,7 @@ export const ensureKit = (options: {
           .makeDirectory(unpacked, { recursive: true })
           .pipe(Effect.mapError(fsError(version, "creating the kit directory failed")));
         const actual = yield* copyTree(source!, unpacked, version);
-        const pinned = checksum ?? KIT_CHECKSUMS[version];
+        const pinned = checksum ?? pinnedKitChecksum(version);
         if (pinned !== undefined && pinned.toLowerCase() !== actual) {
           return yield* new ChecksumError({
             artifact: "kit",
@@ -372,7 +376,7 @@ export const ensureKit = (options: {
         }
       } else {
         const url = source ?? kitReleaseUrl(version);
-        const expected = checksum ?? KIT_CHECKSUMS[version];
+        const expected = checksum ?? pinnedKitChecksum(version);
         if (expected === undefined) {
           return yield* badKit(
             version,
