@@ -42,7 +42,13 @@ const config = {
   keyPath: process.env.SPROUTD_APPS_SYNC_KEY ?? "",
   /** The `sproutd` binary (or a link to `native-host`) on the box. */
   sproutd: process.env.SPROUTD_APPS_SYNC_SPROUTD ?? "",
-  /** The runtime directory: `module-a.so` is the stand-in module. */
+  /**
+   * The runtime directory: `module-a.so` is the stand-in module
+   * (`proof/serve-module.so` from a build's `generation/native-host/`) beside
+   * an empty `libsprout-native.so`, as `sproutd-serve-smoke.ts` lays it out.
+   * Not a release's directory: its real `module-a.so` cannot load the text
+   * modules this suite deploys, and every app reads as "not loaded".
+   */
   runtimeDir: process.env.SPROUTD_APPS_SYNC_RUNTIME ?? "",
   /** The user `sproutd serve` runs as; the test reaches it with `sudo`. */
   runAs: process.env.SPROUTD_APPS_SYNC_RUNAS ?? "sproutd",
@@ -486,13 +492,34 @@ it.live.skipIf(!box)(
       });
 
       yield* run.pipe(
+        // A sync the box did not confirm says only "not loaded"; the daemon's
+        // own log says why. The usual cause is the runtime: the release's
+        // `module-a.so` aborts on the stand-in's text modules ("app N
+        // initialization failed: status=134"). Fail once, with that log.
+        Effect.catchTag("Sproutd.AppsSyncFailed", (error) =>
+          Effect.die(
+            [
+              error.message,
+              ...(log.includes("initialization failed")
+                ? [
+                    `An app module failed to initialize: ${config.runtimeDir}/module-a.so must be the ` +
+                      "serve smoke's stand-in (proof/serve-module.so from the generation's native-host/), " +
+                      "not the release's runtime.",
+                  ]
+                : []),
+              "--- sproutd serve log (tail) ---",
+              log.slice(-2000),
+            ].join("\n"),
+          ),
+        ),
         Effect.ensuring(stopServe),
         Effect.ensuring(Effect.sleep(Duration.millis(500))),
         Effect.ensuring(stopServe),
         Effect.ensuring(fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)),
       );
     }).pipe(Effect.provide(services)),
-  { tags: ["local", "provider:sproutd"], timeout: 600_000 },
+  // A wrong runtime fails the same way every time: no retries.
+  { tags: ["local", "provider:sproutd"], timeout: 600_000, retry: 0 },
 );
 
 // The path that needs no box: what the sync refuses before it touches one.
