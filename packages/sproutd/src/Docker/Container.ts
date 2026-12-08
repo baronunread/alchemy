@@ -659,6 +659,13 @@ export const Container = (
             build: {
               context: dockerDir as unknown as string,
               platform: "linux/amd64",
+              // BuildKit stamps a fresh attestation manifest on every export,
+              // even when every layer is a cache hit. The image's index digest
+              // (what `docker image inspect` calls `Id`) then changes on each
+              // build, so an unchanged pool plans an image update forever. This
+              // image is local-only (`skipPush`), so the attestation has no
+              // consumer and is safe to leave out.
+              options: ["--provenance=false"],
             },
             // The tag moves with the apps, the release, the Dockerfile template
             // and the pinned base image: the Container only replaces when its

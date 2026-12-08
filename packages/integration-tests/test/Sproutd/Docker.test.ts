@@ -237,9 +237,11 @@ describe.skipIf(!DOCKER)("sproutd on Docker", () => {
       expect(kept.endsWith("\n200"), kept).toBe(true);
       expect(kept).toContain('"text":"hi"');
 
-      // An unchanged redeploy is a no-op: the context is identical, so the
-      // image id is cached and the Container's create args do not change.
+      // An unchanged redeploy is a no-op: the apps hash to the same build, the
+      // context is identical, so the Docker cache returns the same image id,
+      // and the Container's create args do not change.
       const plan = yield* stack.plan(poolProgram("hej"));
+      expect(plan.resources["PoolBuild"]?.action).toBe("noop");
       expect(plan.resources["PoolImage"]?.action).toBe("noop");
       expect(plan.resources["PoolContainer"]?.action).toBe("noop");
 
