@@ -410,27 +410,44 @@ const waitReady = (input: {
  * Every image carries its deploy's app secrets, so keeping them keeps every
  * secret a past deploy ever had. Best effort: a prune that fails does not undo
  * a running deploy.
+ *
+ * The image the container runs is found by id, not by tag: `deploy` runs after
+ * apply, where the Image's `tag` attribute does not resolve.
  */
 const pruneImages = (
   docker: Docker.Docker["Service"],
   context: string | undefined,
   repo: string,
-  keep: string,
+  container: string,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
+    const engineContext = context === undefined ? [] : ["--context", context];
+    const running = yield* docker.run([
+      ...engineContext,
+      "container",
+      "inspect",
+      "--format",
+      "{{.Image}}",
+      container,
+    ]);
+    const keep = running.stdout.trim().replace(/^sha256:/, "");
+    if (keep === "") return;
     const listed = yield* docker.run([
-      ...(context === undefined ? [] : ["--context", context]),
+      ...engineContext,
       "image",
       "ls",
       repo,
       "--format",
-      "{{.Tag}}",
+      "{{.ID}} {{.Tag}}",
     ]);
-    const stale = listed.stdout
-      .split("\n")
-      .map((tag) => tag.trim())
-      .filter((tag) => tag.length > 0 && tag !== "<none>" && tag !== keep)
-      .map((tag) => `${repo}:${tag}`);
+    const stale: Array<string> = [];
+    for (const line of listed.stdout.split("\n")) {
+      const [id, tag] = line.trim().split(/\s+/);
+      // `docker image ls` prints a 12-character id, `{{.Image}}` the full one.
+      if (id === undefined || tag === undefined || keep.startsWith(id)) continue;
+      if (tag === "<none>") continue;
+      stale.push(`${repo}:${tag}`);
+    }
     if (stale.length === 0) return;
     yield* docker.image.remove(stale, true, context);
   }).pipe(Effect.catchTag("PlatformError", () => Effect.void));
@@ -535,6 +552,10 @@ export const Container = (
       // Named up front, so a Worker knows its pool without depending on a resource.
       const name = options.name ?? (yield* stackDnsLabel(id));
       const volumeName = yield* shorten(`sproutd-${name}`, 63);
+      // Named here, not read back from the resources' attributes: `deploy`
+      // runs after apply, where a resource's attributes do not resolve.
+      const imageName = yield* shorten(`sproutd-${name}-image`, 63);
+      const containerName = yield* shorten(`sproutd-${name}-app`, 63);
 
       /** The Docker engine is amd64, or emulation was allowed: sproutd has no other build. */
       const architecture = yield* Effect.cached(
@@ -630,6 +651,7 @@ export const Container = (
             Output.mapEffect((hash) => sha256(`${hash}\n${checksum}\n${dockerfile(version)}`)),
           );
           const image = yield* docker.Image(`${id}Image`, {
+            name: imageName,
             build: {
               context: dockerDir as unknown as string,
               platform: "linux/amd64",
@@ -655,7 +677,8 @@ export const Container = (
               RemovalPolicy.retain(options.retainData !== false),
               adopt(options.retainData !== false),
             );
-          const container = yield* docker.Container(`${id}Container`, {
+          yield* docker.Container(`${id}Container`, {
+            name: containerName,
             image: image.imageRef,
             ...(engineContext === undefined ? {} : { context: engineContext }),
             entrypoint: `${CURRENT_LINK}/sproutd`,
@@ -694,7 +717,6 @@ export const Container = (
           });
           // `docker start` returns before sproutd binds: wait for `/ready` so
           // the PoolHost contract means the same on Docker as on the SSH host.
-          const containerName = yield* yield* container.name;
           yield* waitReady({
             docker: yield* docker.Docker,
             context: engineContext,
@@ -704,12 +726,7 @@ export const Container = (
           }).pipe(Effect.provide(FetchHttpClient.layer));
           // Every image carries its deploy's secrets; keep only the one the
           // container runs.
-          yield* pruneImages(
-            yield* docker.Docker,
-            engineContext,
-            yield* yield* image.name,
-            yield* yield* image.tag,
-          );
+          yield* pruneImages(yield* docker.Docker, engineContext, imageName, containerName);
         }).pipe(Effect.provide(context), Effect.orDie) as Effect.Effect<void>;
 
       // The generic `Self` is the runtime whose Construction phase is running.
