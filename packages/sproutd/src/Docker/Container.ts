@@ -2,6 +2,7 @@ import type * as Docker from "@alchemy.run/docker";
 import { Pool, PoolHost } from "@alchemy.run/workerd";
 import type { Worker, WorkerDescription, WorkerdRuntimeContext } from "@alchemy.run/workerd";
 import { WorkerTypeId } from "@alchemy.run/workerd/WorkerRuntime";
+import { Action } from "alchemy/Action";
 import { adopt } from "alchemy/AdoptPolicy";
 import * as Output from "alchemy/Output";
 import * as RemovalPolicy from "alchemy/RemovalPolicy";
@@ -368,7 +369,10 @@ const waitReady = (input: {
   readonly docker: Docker.Docker["Service"];
   readonly context: string | undefined;
   readonly pool: string;
+  /** The container to inspect and remove: its id, which no other deploy reuses. */
   readonly container: string;
+  /** The container's name, for the failure message. */
+  readonly name: string;
   readonly url: string;
 }): Effect.Effect<void, ContainerNotReady, HttpClient.HttpClient> =>
   Effect.gen(function* () {
@@ -394,12 +398,12 @@ const waitReady = (input: {
       .pipe(Effect.catchTag("PlatformError", () => Effect.void));
     return yield* new ContainerNotReady({
       pool: input.pool,
-      container: input.container,
+      container: input.name,
       url: input.url,
       timeoutSeconds: READY_TIMEOUT_SECONDS,
       logs,
       message:
-        `The container '${input.container}' of pool '${input.pool}' did not answer ` +
+        `The container '${input.name}' of pool '${input.pool}' did not answer ` +
         `${input.url} within ${READY_TIMEOUT_SECONDS} seconds. Its last log lines:\n` +
         `${logs === "" ? "(no output)" : logs}`,
     });
@@ -411,8 +415,8 @@ const waitReady = (input: {
  * secret a past deploy ever had. Best effort: a prune that fails does not undo
  * a running deploy.
  *
- * The image the container runs is found by id, not by tag: `deploy` runs after
- * apply, where the Image's `tag` attribute does not resolve.
+ * The image the container runs is found by id, not by tag: a retag, or a tag
+ * this code does not know, must never remove the image that is serving.
  */
 const pruneImages = (
   docker: Docker.Docker["Service"],
@@ -464,11 +468,11 @@ const pruneImages = (
  * emulation is untested. Every Worker's port is published on `127.0.0.1`
  * only, so a Worker answers on this machine and not to the LAN.
  *
- * `deploy` waits for the container's `GET /ready` before it returns, like the
- * SSH host waits for its unit. A container that never answers is removed and
- * the deploy fails with the last lines of its log; because the replacement
- * deletes the previous container first, nothing is serving until the next
- * deploy.
+ * The pool waits for the container's `GET /ready` as part of the deploy, like
+ * the SSH host waits for its unit. A container that never answers is removed
+ * and the deploy fails with the last lines of its log; because the
+ * replacement deletes the previous container first, nothing is serving until
+ * the next deploy.
  *
  * Every app's `secrets.env` is baked into the image, so the image holds the
  * apps' secrets (the build context and image are local, 0600/root-owned, and
@@ -677,7 +681,7 @@ export const Container = (
               RemovalPolicy.retain(options.retainData !== false),
               adopt(options.retainData !== false),
             );
-          yield* docker.Container(`${id}Container`, {
+          const container = yield* docker.Container(`${id}Container`, {
             name: containerName,
             image: image.imageRef,
             ...(engineContext === undefined ? {} : { context: engineContext }),
@@ -715,18 +719,31 @@ export const Container = (
             restart: "on-failure",
             start: true,
           });
-          // `docker start` returns before sproutd binds: wait for `/ready` so
-          // the PoolHost contract means the same on Docker as on the SSH host.
-          yield* waitReady({
-            docker: yield* docker.Docker,
-            context: engineContext,
-            pool: id,
-            container: containerName,
-            url: `${located.url}/ready`,
-          }).pipe(Effect.provide(FetchHttpClient.layer));
-          // Every image carries its deploy's secrets; keep only the one the
-          // container runs.
-          yield* pruneImages(yield* docker.Docker, engineContext, imageName, containerName);
+          // `docker start` returns before sproutd binds, and the container is
+          // only created at apply: wait for `/ready` in an Action that runs
+          // once it exists, so a container that never answers fails the deploy
+          // with its last log lines, like the SSH host's install does. The
+          // container id is the input, so the wait runs again only when the
+          // container was actually replaced.
+          const ready = Action(`${id}Ready`, (input: { container: string }) =>
+            Effect.gen(function* () {
+              // The layer names the provider collection, not the Docker
+              // client; the context captured above carries the client.
+              const engine = yield* docker.Docker;
+              yield* waitReady({
+                docker: engine,
+                context: engineContext,
+                pool: id,
+                container: input.container,
+                name: containerName,
+                url: `${located.url}/ready`,
+              }).pipe(Effect.provide(FetchHttpClient.layer));
+              // Every image carries its deploy's secrets; keep only the one
+              // the container runs.
+              yield* pruneImages(engine, engineContext, imageName, input.container);
+            }).pipe(Effect.provide(context)),
+          );
+          yield* ready({ container: container.id });
         }).pipe(Effect.provide(context), Effect.orDie) as Effect.Effect<void>;
 
       // The generic `Self` is the runtime whose Construction phase is running.
