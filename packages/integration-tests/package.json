@@ -109,6 +109,7 @@
     "@solidjs/router": "catalog:",
     "@solidjs/start": "catalog:",
     "@solidjs/vite-plugin-nitro-2": "catalog:",
+    "@sproutboat/dev": "^0.1.0",
     "@sveltejs/kit": "catalog:",
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@tailwindcss/typography": "catalog:",

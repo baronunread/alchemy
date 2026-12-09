@@ -112,8 +112,8 @@ export const toUnavailable = (error: unknown): SproutboatLocalDevUnavailable => 
 };
 
 /**
- * Load `@sproutboat/dev`. `SPROUTBOAT_DEV_ENGINE` names another module (a path or a specifier) for a checkout of the engine that
- * is not installed from npm.
+ * Load `@sproutboat/dev`. `SPROUTBOAT_DEV_ENGINE` names another module (a path or a specifier) when a checkout of the engine
+ * should be used instead of the published package.
  */
 export const loadDevLibrary: Effect.Effect<DevLibrary, SproutboatLocalDevUnavailable> = Effect.gen(
   function* () {

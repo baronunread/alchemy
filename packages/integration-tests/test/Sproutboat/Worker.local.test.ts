@@ -15,10 +15,19 @@ import { fetchUntil } from "./Http.ts";
 // (`@sproutboat/dev`, in the dev sidecar), never on Cloudflare's workerd and never on Sproutboat Cloud.
 const { test } = Test.make({ providers: Sproutboat.providers(), dev: true });
 
-// `@sproutboat/dev` is not on npm yet: point at a checkout of it (its `src/index.ts`). Without it the engine cannot load,
-// which `Worker.local.unavailable.test.ts` covers on its own.
-const hasEngine = !!process.env.SPROUTBOAT_DEV_ENGINE;
-const local = test.provider.skipIf(!hasEngine);
+// `@sproutboat/dev` is published (engine API 1). Run when it resolves, or when `SPROUTBOAT_DEV_ENGINE` points at a
+// checkout's `src/index.ts`: the provider loads that specifier instead of the package. Without either, the engine
+// cannot load, which `Worker.local.unavailable.test.ts` covers on its own.
+const engineSpecifier = process.env.SPROUTBOAT_DEV_ENGINE ?? "@sproutboat/dev";
+const engineResolves = (() => {
+  try {
+    import.meta.resolve(engineSpecifier);
+    return true;
+  } catch {
+    return false;
+  }
+})();
+const local = test.provider.skipIf(!engineResolves);
 
 const tags = ["local", "provider:sproutboat", "provider:sproutboat:worker"];
 
