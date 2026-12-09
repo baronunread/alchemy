@@ -61,6 +61,7 @@
     "@distilled.cloud/sproutboat": "workspace:*"
   },
   "devDependencies": {
+    "@sproutboat/dev": "^0.1.0",
     "@types/bun": "catalog:",
     "alchemy": "workspace:*",
     "effect": "catalog:",
