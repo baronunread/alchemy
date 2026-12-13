@@ -78,7 +78,7 @@ type NativeBinding<T> =
                     : T;
 
 /** A plain Worker's `env` named something Sproutboat has no binding for. */
-export class UnsupportedBinding extends Data.TaggedError("Sproutboat.UnsupportedBinding")<{
+export class UnsupportedBinding extends Data.TaggedError("SproutboatUnsupportedBinding")<{
   readonly message: string;
 }> {}
 

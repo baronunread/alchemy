@@ -212,7 +212,7 @@ export interface WorkerHosts<Objects extends WorkerHosted> {
 
 /** A Worker lists a class whose implementation no Layer provided. */
 export class WorkerHostedNotImplemented extends Data.TaggedError(
-  "Sproutboat.WorkerHostedNotImplemented",
+  "SproutboatWorkerHostedNotImplemented",
 )<{
   worker: string;
   export: string;
@@ -480,9 +480,17 @@ export const Worker: {
   },
   // The declarations of `env` are bound, not passed, and name the classes its
   // module exports.
-  transformProps: (_id: string, props: WorkerProps | undefined) =>
+  transformProps: (id: string, props: WorkerProps | undefined) =>
     Effect.gen(function* () {
       if (globalThis.__ALCHEMY_RUNTIME__ || props === undefined) return props;
+      // What Sproutboat Cloud has no equivalent for is refused here, when the Worker is declared: a first deploy has no `diff`
+      // to refuse it in, and nothing of the stack has been applied yet.
+      const refused = unsupportedProps(props);
+      if (refused.length > 0) {
+        return yield* new UnsupportedWorkerConfig({
+          message: `Worker "${id}" cannot be deployed to Sproutboat Cloud: ${refused.join("; ")}`,
+        });
+      }
       const main =
         typeof props.main === "string" && props.main !== ""
           ? { ...props, main: yield* relativeMain(props.main) }
@@ -496,6 +504,26 @@ export const Worker: {
   createRuntimeContext: makeWorkerRuntimeContext,
   tagOptions: { is: isWorkerHosts, wrap: hostListed as never },
 });
+
+/**
+ * Every prop of `Sproutboat.Worker`. A key of a `Record` over `keyof WorkerProps` cannot be left out or left over: the type
+ * stops compiling, so the list is the type's.
+ */
+const WORKER_PROP_KEYS: Record<keyof WorkerProps, true> = {
+  main: true,
+  name: true,
+  compatibility: true,
+  env: true,
+  crons: true,
+  consumes: true,
+  build: true,
+  rules: true,
+  dev: true,
+  bindings: true,
+  durableObjects: true,
+  exports: true,
+  isExternal: true,
+};
 
 /**
  * Props of a Worker that Sproutboat Cloud has no equivalent for. The types of
@@ -553,5 +581,16 @@ export const unsupportedProps = (props: WorkerProps): string[] => {
   refuse(present("access"), "`access`");
   refuse(present("codeUpdateStrategy"), "`codeUpdateStrategy`");
   refuse(Array.isArray(loose.tags) && loose.tags.length > 0, "`tags` (apps have no tags)");
+  // Everything else that is not a prop of Sproutboat.Worker. A prop `Cloudflare.Worker` gains later, or a typo, is refused too,
+  // instead of being dropped without a word.
+  for (const key of Object.keys(loose)) {
+    if (key in WORKER_PROP_KEYS || loose[key] === undefined) continue;
+    if (unsupported.some((message) => message.startsWith(`\`${key}\``))) continue;
+    if (key === "script" || key === "bundle" || key === "vite" || key === "source") {
+      unsupported.push(`\`${key}\` (${key} sources are not supported; give the Worker a \`main\`)`);
+    } else {
+      unsupported.push(`\`${key}\` (not a prop of Sproutboat.Worker)`);
+    }
+  }
   return unsupported;
 };

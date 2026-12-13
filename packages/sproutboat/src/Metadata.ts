@@ -36,6 +36,14 @@ const toSnakeKeys = (binding: Record<string, unknown>): WireBinding =>
       ]),
   ) as WireBinding;
 
+/** Whether a `Redacted` is nested anywhere in `value`. */
+const containsRedacted = (value: unknown, depth = 0): boolean =>
+  Redacted.isRedacted(value) ||
+  (depth < 16 &&
+    typeof value === "object" &&
+    value !== null &&
+    Object.values(value).some((inner) => containsRedacted(inner, depth + 1)));
+
 /**
  * The raw text of a `Redacted` env value, or `undefined` for any other value.
  * Alchemy also carries redacted values across the plan/runtime boundary as a
@@ -141,6 +149,14 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       if (typeof className === "string" && !durableObjectClasses.includes(className)) {
         durableObjectClasses.push(className);
       }
+      // Sproutboat Cloud stores a class in SQLite. A class declared with the legacy key-value storage would be sent as a SQLite
+      // class and start empty, so it is refused instead.
+      if (wire.storage === "legacy-kv") {
+        unsupported.push(
+          `${binding.name}: a Durable Object class with \`legacy-kv\` storage is not supported; Sproutboat Cloud stores classes in SQLite`,
+        );
+        continue;
+      }
       // Alchemy-only storage hints: never sent.
       delete wire.storage;
       delete wire.script_name;
@@ -179,6 +195,11 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       bindings.push({ type: "plain_text", name: key, text: value });
     } else if (value !== null && typeof value === "object" && "_tag" in value) {
       unsupported.push(`${key}: an env value of this kind is not a plain value`);
+    } else if (containsRedacted(value)) {
+      // JSON.stringify turns a Redacted into the text "<redacted>": the app would get that, not the secret.
+      unsupported.push(
+        `${key}: a secret inside a JSON value is not deployed as a secret; give it an env entry of its own`,
+      );
     } else {
       bindings.push({ type: "json", name: key, json: value });
     }
