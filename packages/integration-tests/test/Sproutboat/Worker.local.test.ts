@@ -9,6 +9,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as path from "pathe";
+import EntrypointHostLive, { EntrypointHost } from "./fixtures/entrypoint-host.ts";
 import ObjectsApiLive, { ObjectsApi } from "./fixtures/objects-layout.ts";
 import { fetchUntil } from "./Http.ts";
 
@@ -161,4 +162,25 @@ local(
       yield* stack.destroy();
     }),
   { timeout: 180_000, tags },
+);
+
+local(
+  "a Worker that lists a named entrypoint is refused with a message, not deployed without it",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const error = yield* stack
+        .deploy(
+          Effect.gen(function* () {
+            return yield* EntrypointHost;
+          }).pipe(Effect.provide(EntrypointHostLive)),
+        )
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("SproutboatLocalDevBuildError");
+      expect((error as { message: string }).message).toContain("named entrypoints (Admin)");
+
+      yield* stack.destroy();
+    }),
+  { timeout: 120_000, tags },
 );
