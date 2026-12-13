@@ -1,18 +1,18 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import type { RuntimeContext } from "alchemy";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /** The class tag of a Durable Object, imported by the Worker that lists it. */
-export class Counter extends Cloudflare.DurableObject<
+export class Counter extends Sproutboat.DurableObject<
   Counter,
   { hit: () => Effect.Effect<number, never, RuntimeContext> }
 >()("Counter") {}
 
 export const CounterLive = Counter.make(
   Effect.gen(function* () {
-    const state = yield* Cloudflare.DurableObjectState;
+    const state = yield* Sproutboat.DurableObjectState;
     return Effect.succeed({
       hit: () =>
         Effect.gen(function* () {
@@ -25,7 +25,7 @@ export const CounterLive = Counter.make(
 );
 
 /** The layout of Alchemy PR 4198: the Worker lists the Durable Objects it hosts beside its id. */
-export class ObjectsApi extends Cloudflare.Worker<ObjectsApi>()("ObjectsApi", {
+export class ObjectsApi extends Sproutboat.Worker<ObjectsApi>()("ObjectsApi", {
   objects: [Counter],
 }) {}
 

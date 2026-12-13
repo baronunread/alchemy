@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import { assertTestTeam, fromEnv } from "./Env.ts";
 import CounterApi from "./fixtures/counter.ts";
 import { fetchUntil } from "./Http.ts";
+import { resourceTypesOf } from "./Types.ts";
 
 const { test } = Test.make({ providers: Sproutboat.providers() });
 
@@ -38,6 +39,11 @@ live(
         expect(JSON.parse(first)).toEqual({ n: 1 });
         const second = yield* fetchUntil(`${worker.url}/hit`, (text) => text.includes('"n":2'));
         expect(JSON.parse(second)).toEqual({ n: 2 });
+
+        // The stack holds Sproutboat resources only: nothing was created on Cloudflare.
+        const types = yield* resourceTypesOf(stack);
+        expect(types).toContain("Sproutboat.Worker");
+        expect(types.filter((type) => !type.startsWith("Sproutboat."))).toEqual([]);
 
         const deployed = yield* Api.getApp({ project: worker.workerName });
         expect(deployed.spec?.bindings?.map((b) => b.kind)).toContain("do");

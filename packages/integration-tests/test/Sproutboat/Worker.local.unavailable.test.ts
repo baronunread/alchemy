@@ -1,4 +1,3 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Sproutboat from "@alchemy.run/sproutboat";
 import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
@@ -43,7 +42,7 @@ test.provider(
 
       const exit = yield* Effect.exit(
         stack.deploy(
-          Cloudflare.Worker("NoEngine", {
+          Sproutboat.Worker("NoEngine", {
             main: path.resolve(import.meta.dirname, "fixtures/echo.ts"),
           }),
         ),

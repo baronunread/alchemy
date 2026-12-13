@@ -14,7 +14,6 @@ const input = (overrides: Partial<Parameters<typeof toWireBindings>[0]> = {}) =>
   bindings: [],
   env: undefined,
   project: "my-app",
-  selfUrl: "https://my-app.team.sproutboat.app",
   ...overrides,
 });
 
@@ -41,14 +40,14 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
     expect(result.bindings).toEqual([{ type: "plain_text", name: "MODE", text: "bound" }]);
   });
 
-  it("sends snake_case keys and drops the account-level ids Sproutboat ignores", () => {
+  it("sends a storage binding as its name: Sproutboat gives each app its own store per binding name", () => {
     const result = toWireBindings(
       input({
         bindings: [
-          { type: "kv_namespace", name: "KV", namespaceId: "abc" },
-          { type: "d1", name: "DB", databaseId: "def" },
-          { type: "r2_bucket", name: "BUCKET", bucketName: "ghi", jurisdiction: "eu" },
-          { type: "queue", name: "JOBS", queueName: "jobs" },
+          { type: "kv_namespace", name: "KV" },
+          { type: "d1", name: "DB", database: "app-db" },
+          { type: "r2_bucket", name: "BUCKET" },
+          { type: "queue", name: "JOBS", queue: "jobs" },
           { type: "service", name: "AUTH", service: "auth-app" },
         ],
       }),
@@ -96,34 +95,28 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
     });
   });
 
-  it("refuses a Durable Object rename or transfer instead of dropping the hint", () => {
+  it("refuses what Sproutboat cannot take, instead of dropping it", () => {
     const result = toWireBindings(
       input({
         bindings: [
-          { type: "durable_object_namespace", name: "A", className: "New", renamedFrom: "Old" },
-          { type: "durable_object_namespace", name: "B", className: "B", transferredFrom: "x" },
-        ] as never,
-      }),
-    );
-    expect(result.unsupported).toHaveLength(2);
-    expect(result.unsupported[0]).toContain("renamed_from");
-  });
-
-  it("lowers the Worker's own URL and refuses what Sproutboat cannot take", () => {
-    const result = toWireBindings(
-      input({
-        bindings: [
-          { type: "self_url", name: "SELF" },
-          { type: "self_service", name: "ME" },
+          { type: "service", name: "ME", service: "my-app" },
           { type: "ai", name: "AI" },
           { type: "durable_object_namespace", name: "OTHER", className: "X", scriptName: "other" },
+          { type: "d1", name: "DB", database: "app-db", migrations: { dir: "./migrations" } },
         ] as never,
       }),
     );
-    expect(result.bindings).toEqual([
-      { type: "plain_text", name: "SELF", text: "https://my-app.team.sproutboat.app" },
-    ]);
-    expect(result.unsupported).toHaveLength(3);
+    expect(result.bindings).toEqual([]);
+    expect(result.unsupported).toHaveLength(4);
+    expect(result.unsupported[0]).toContain("itself");
+    expect(result.unsupported[3]).toContain("migrations");
+  });
+
+  it("sends a queue consumer name beside the queue binding", () => {
+    const result = toWireBindings(
+      input({ bindings: [{ type: "queue", name: "JOBS", queue: "app-jobs" }] }),
+    );
+    expect(result.bindings).toEqual([{ type: "queue", name: "JOBS", queue_name: "app-jobs" }]);
   });
 });
 
@@ -148,6 +141,55 @@ describe("unsupportedProps", { tags: ["unit", "provider:sproutboat"] }, () => {
     expect(refused[1]).toContain("prewarm");
   });
 });
+
+describe(
+  "unsupportedProps of a Worker that is not typed",
+  { tags: ["unit", "provider:sproutboat"] },
+  () => {
+    it("names every Cloudflare setting Sproutboat Cloud has no equivalent for", () => {
+      const refused = unsupportedProps({
+        main: "./worker.ts",
+        assets: { directory: "./public" },
+        routes: [{ pattern: "example.com/*" }],
+        domain: "example.com",
+        limits: { cpuMs: 10 },
+        observability: { enabled: true },
+        logpush: false,
+        prewarm: true,
+        workersDev: false,
+        entrypoints: { Admin: {} },
+        tags: ["a"],
+      } as never);
+      for (const name of [
+        "assets",
+        "routes",
+        "domain",
+        "limits",
+        "observability",
+        "logpush",
+        "prewarm",
+        "workersDev",
+        "entrypoints",
+        "tags",
+      ]) {
+        expect(refused.some((message) => message.includes(`\`${name}\``))).toBe(true);
+      }
+    });
+
+    it("accepts what Sproutboat.Worker has", () => {
+      expect(
+        unsupportedProps({
+          main: "./worker.ts",
+          name: "my-app",
+          env: { GREETING: "hello" },
+          crons: ["0 0 * * *"],
+          compatibility: { date: "2026-12-01" },
+          consumes: { JOBS: true },
+        }),
+      ).toEqual([]);
+    });
+  },
+);
 
 describe("module types", { tags: ["unit", "provider:sproutboat"] }, () => {
   it("maps a Worker bundle's files to the module types the Cloud takes", () => {
@@ -197,31 +239,28 @@ describe("toWireBindings for local dev", { tags: ["unit", "provider:sproutboat"]
   const local = (bindings: unknown[]) =>
     toWireBindings(input({ bindings: bindings as never, local: true }));
 
-  it("keeps the dev ids the local providers mint, and names a D1 database by `id` as the engine does", () => {
+  it("pins a D1 database to the file the provider migrates, and leaves every other store the engine's own", () => {
     const result = local([
-      { type: "kv_namespace", name: "KV", namespaceId: "dev:kv-1" },
-      { type: "d1", name: "DB", databaseId: "dev:db-1" },
-      { type: "queue", name: "JOBS", queueName: "jobs", queueId: "dev:q-1" },
-      { type: "durable_object_namespace", name: "ROOMS", className: "Room", namespaceId: "x-Room" },
+      { type: "kv_namespace", name: "KV" },
+      { type: "d1", name: "PLAIN", database: "plain-db" },
+      { type: "d1", name: "DB", database: "app-db", migrations: { dir: "./migrations" } },
+      { type: "queue", name: "JOBS", queue: "jobs" },
+      { type: "durable_object_namespace", name: "ROOMS", className: "Room" },
     ]);
     expect(result.unsupported).toEqual([]);
     expect(result.bindings).toEqual([
-      { type: "kv_namespace", name: "KV", namespace_id: "dev:kv-1" },
-      { type: "d1", name: "DB", id: "dev:db-1" },
+      { type: "kv_namespace", name: "KV" },
+      { type: "d1", name: "PLAIN" },
+      { type: "d1", name: "DB", id: "dev:app-db" },
       { type: "queue", name: "JOBS", queue_name: "jobs" },
       { type: "durable_object_namespace", name: "ROOMS", class_name: "Room" },
     ]);
   });
 
   it("refuses what the engine does not run, with a message, instead of sending it somewhere else", () => {
-    const result = local([
-      { type: "kv_namespace", name: "REAL_KV", namespaceId: "0123456789abcdef0123456789abcdef" },
-      { type: "queue", name: "REAL_Q", queueName: "q", queueId: "0123" },
-      { type: "service", name: "AUTH", service: "auth-app" },
-    ]);
+    const result = local([{ type: "service", name: "AUTH", service: "auth-app" }]);
     expect(result.bindings).toEqual([]);
-    expect(result.unsupported).toHaveLength(3);
-    expect(result.unsupported[0]).toContain("Alchemy.remote()");
-    expect(result.unsupported[2]).toContain("service bindings");
+    expect(result.unsupported).toHaveLength(1);
+    expect(result.unsupported[0]).toContain("service bindings");
   });
 });

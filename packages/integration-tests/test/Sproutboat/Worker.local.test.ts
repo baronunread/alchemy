@@ -1,14 +1,16 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Sproutboat from "@alchemy.run/sproutboat";
 import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as path from "pathe";
+import EffectStorage from "./fixtures/effect-storage.ts";
 import EntrypointHostLive, { EntrypointHost } from "./fixtures/entrypoint-host.ts";
 import ObjectsApiLive, { ObjectsApi } from "./fixtures/objects-layout.ts";
 import { fetchUntil } from "./Http.ts";
@@ -42,7 +44,7 @@ local(
       yield* stack.destroy();
 
       const worker = yield* stack.deploy(
-        Cloudflare.Worker("EchoLocal", { main, env: { GREETING: "local", CONFIG: { ok: true } } }),
+        Sproutboat.Worker("EchoLocal", { main, env: { GREETING: "local", CONFIG: { ok: true } } }),
       );
       // The local provider's URL is a localhost one; Sproutboat's is `https://...sproutboat.app`.
       expect(worker.url).toMatch(/^http:\/\/localhost:\d+/);
@@ -71,8 +73,7 @@ local(
 
       const deployed = yield* stack.deploy(
         Effect.gen(function* () {
-          const queue = yield* Cloudflare.Queues.Queue("LocalJobs");
-          const worker = yield* Cloudflare.Worker("LocalStorage", {
+          const worker = yield* Sproutboat.Worker("LocalStorage", {
             main: path.resolve(import.meta.dirname, "fixtures/local-storage.ts"),
             // The engine reads `import ... from "cloudflare:workers"` only on a line of its own, which a minified bundle does not leave.
             build: { output: { minify: false } },
@@ -81,25 +82,21 @@ local(
               SECRET: yield* Config.Redacted("DEMO_SECRET").pipe(
                 Config.withDefault(Redacted.make("from-the-stack")),
               ),
-              Cache: Cloudflare.KV.Namespace("LocalCache"),
-              DB: Cloudflare.D1.Database("LocalDb", {
+              Cache: Sproutboat.KV.Namespace("LocalCache"),
+              DB: Sproutboat.D1.Database("LocalDb", {
                 migrations: path.resolve(import.meta.dirname, "fixtures/local-migrations"),
               }),
-              Jobs: queue,
-              Counter: Cloudflare.DurableObject("Counter", { className: "Counter" }),
+              Jobs: Sproutboat.Queues.Queue("LocalJobs"),
+              Counter: Sproutboat.DurableObject("Counter", { className: "Counter" }),
             },
+            consumes: { Jobs: { batchSize: 5, maxWaitTime: "1 second" } },
           });
-          yield* Cloudflare.Queues.Consumer("LocalJobsConsumer", {
-            queueId: queue.queueId,
-            scriptName: worker.workerName,
-            settings: { batchSize: 5, maxWaitTimeMs: 1000 },
-          });
-          return { queue, worker };
+          return { worker };
         }),
       );
 
-      // The ids are the local providers' `dev:` ones: no cloud call ran.
-      expect(deployed.queue.queueId).toMatch(/^dev:/);
+      // The Worker is the local provider's: a localhost URL and a `dev:` id, so no cloud call ran.
+      expect(deployed.worker.workerId).toMatch(/^dev:/);
       expect(deployed.worker.url).toMatch(/^http:\/\/localhost:\d+$/);
       const url = deployed.worker.url!;
 
@@ -142,6 +139,52 @@ local(
 );
 
 local(
+  "an Effect Worker reaches KV, R2, D1 and a queue through the Sproutboat capabilities, on the engine",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const worker = yield* stack.deploy(
+        Effect.gen(function* () {
+          return yield* EffectStorage;
+        }),
+      );
+      expect(worker.url).toMatch(/^http:\/\/localhost:\d+$/);
+      const url = worker.url!;
+      const json = (path: string) =>
+        fetchUntil(`${url}${path}`, () => true).pipe(Effect.map((body) => JSON.parse(body)));
+
+      // KV
+      yield* json("/kv-put/color?value=green");
+      expect(yield* json("/kv-get/color")).toEqual({ value: "green" });
+
+      // R2
+      yield* json("/r2-put/hello.txt?value=hi");
+      expect(yield* json("/r2-get/hello.txt")).toEqual({ value: "hi" });
+      expect(yield* json("/r2-get/missing.txt")).toEqual({ value: null });
+
+      // D1: the tables exist because the provider applied ./fixtures/local-migrations to the database's file
+      expect(yield* json("/notes")).toEqual([]);
+      yield* json("/notes-add?text=first");
+      expect(yield* json("/notes")).toMatchObject([{ text: "first" }]);
+
+      // Queue: sent over the binding, delivered to the program's consumer, which records it in D1
+      yield* json("/enqueue/job-1?text=hello");
+      const processed = yield* json("/processed").pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced("500 millis"),
+          until: (rows) => Array.isArray(rows) && rows.length > 0,
+          times: 40,
+        }),
+      );
+      expect(processed).toMatchObject([{ id: "job-1", text: "hello" }]);
+
+      yield* stack.destroy();
+    }),
+  { timeout: 240_000, tags: [...tags, "provider:sproutboat:d1", "provider:sproutboat:queue"] },
+);
+
+local(
   "an Effect Worker that lists its Durable Objects under `objects` runs on the engine",
   (stack) =>
     Effect.gen(function* () {
@@ -170,15 +213,17 @@ local(
     Effect.gen(function* () {
       yield* stack.destroy();
 
-      const error = yield* stack
+      const exit = yield* stack
         .deploy(
           Effect.gen(function* () {
             return yield* EntrypointHost;
           }).pipe(Effect.provide(EntrypointHostLive)),
         )
-        .pipe(Effect.flip);
-      expect(error._tag).toBe("SproutboatLocalDevBuildError");
-      expect((error as { message: string }).message).toContain("named entrypoints (Admin)");
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      const message = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "";
+      expect(message).toContain("SproutboatUnsupportedWorkerConfig");
+      expect(message).toContain("Named entrypoints are not supported");
 
       yield* stack.destroy();
     }),

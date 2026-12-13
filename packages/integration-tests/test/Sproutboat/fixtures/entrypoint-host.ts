@@ -1,4 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -8,10 +9,13 @@ export class Admin extends Cloudflare.WorkerEntrypoint<Admin>()(
   Effect.succeed({ whoami: () => Effect.succeed("Admin") }),
 ) {}
 
-/** The Worker lists it under `entrypoints`, which is what exports it. */
-export class EntrypointHost extends Cloudflare.Worker<EntrypointHost>()("EntrypointHost", {
+/**
+ * A Worker that lists it under `entrypoints`, the Cloudflare layout. `Sproutboat.Worker` has no such option, so the type
+ * rejects it; a stack written without types, or cast, is refused when the Worker is declared.
+ */
+export class EntrypointHost extends Sproutboat.Worker<EntrypointHost>()("EntrypointHost", {
   entrypoints: [Admin],
-}) {}
+} as never) {}
 
 export default EntrypointHost.make(
   { main: import.meta.url },

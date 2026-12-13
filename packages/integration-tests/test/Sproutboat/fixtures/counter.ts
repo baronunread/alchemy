@@ -1,13 +1,13 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 /** A Durable Object with SQL storage: every `hit` is a row, and the count outlives deploys. */
-export class Counter extends Cloudflare.DurableObject<Counter>()(
+export class Counter extends Sproutboat.DurableObject<Counter>()(
   "Counter",
   Effect.gen(function* () {
-    const state = yield* Cloudflare.DurableObjectState;
+    const state = yield* Sproutboat.DurableObjectState;
     return Effect.gen(function* () {
       yield* state.storage.sql.exec(
         "CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL)",
@@ -27,7 +27,7 @@ export class Counter extends Cloudflare.DurableObject<Counter>()(
   }),
 ) {}
 
-export default class CounterApi extends Cloudflare.Worker<CounterApi>()(
+export default class CounterApi extends Sproutboat.Worker<CounterApi>()(
   "CounterApi",
   { main: import.meta.url },
   Effect.gen(function* () {

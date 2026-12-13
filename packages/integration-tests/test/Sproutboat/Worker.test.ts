@@ -1,4 +1,3 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Sproutboat from "@alchemy.run/sproutboat";
 import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
@@ -34,7 +33,7 @@ live(
           yield* stack.destroy();
 
           const worker = (props: { greeting: string; token: string }) =>
-            Cloudflare.Worker("Echo", {
+            Sproutboat.Worker("Echo", {
               main,
               name: app.name,
               crons: ["0 0 * * *"],
@@ -77,7 +76,7 @@ live(
 
           // A new `name` is a replacement, planned before anything is built.
           const renamed = yield* stack.plan(
-            Cloudflare.Worker("Echo", {
+            Sproutboat.Worker("Echo", {
               main,
               name: `${app.name}-next`,
               crons: ["0 0 * * *"],
@@ -106,7 +105,7 @@ live(
           yield* stack.destroy();
 
           const worker = (props: { token?: string; observability?: boolean }) =>
-            Cloudflare.Worker("EchoSecret", {
+            Sproutboat.Worker("EchoSecret", {
               main,
               name: app.name,
               env: {
@@ -114,7 +113,8 @@ live(
                 CONFIG: { nested: { value: "ok" }, count: 7 },
                 ...(props.token === undefined ? {} : { TOKEN: Redacted.make(props.token) }),
               },
-              ...(props.observability ? { observability: { enabled: true } } : {}),
+              // `observability` is a prop of Cloudflare's Worker, not of Sproutboat's: a stack that passes it anyway is refused.
+              ...(props.observability ? ({ observability: { enabled: true } } as object) : {}),
             });
 
           const created = yield* stack.deploy(worker({ token: "s3cret-value" }));
@@ -149,6 +149,40 @@ live(
   { timeout: 120_000, tags },
 );
 
+// No build is used: the refusal comes before one starts.
+live(
+  "a Worker that binds a D1 database with migrations is refused instead of deployed with an empty database",
+  (stack) =>
+    Effect.gen(function* () {
+      const app = liveApp(stack, "d1-migrations");
+      yield* app.run(
+        Effect.gen(function* () {
+          yield* stack.destroy();
+          const exit = yield* stack
+            .deploy(
+              Sproutboat.Worker("D1Migrations", {
+                main,
+                name: app.name,
+                env: {
+                  GREETING: "hello",
+                  DB: Sproutboat.D1.Database("Db", {
+                    migrations: path.resolve(import.meta.dirname, "fixtures/local-migrations"),
+                  }),
+                },
+              }),
+            )
+            .pipe(Effect.exit);
+          expect(exit._tag).toEqual("Failure");
+          const message = Cause.pretty((exit as Exit.Failure<unknown, unknown>).cause);
+          expect(message).toContain("SproutboatUnsupportedWorkerConfig");
+          expect(message).toContain("migrations");
+        }),
+      );
+      expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
+    }),
+  { timeout: 120_000, tags },
+);
+
 live(
   "an explicit name that is not a Sproutboat app name is refused",
   (stack) =>
@@ -158,7 +192,7 @@ live(
         Effect.gen(function* () {
           yield* stack.destroy();
           const exit = yield* stack
-            .deploy(Cloudflare.Worker("BadName", { main, name: "Not_A_Valid_Name" }))
+            .deploy(Sproutboat.Worker("BadName", { main, name: "Not_A_Valid_Name" }))
             .pipe(Effect.exit);
           expect(exit._tag).toEqual("Failure");
           expect(Cause.pretty((exit as Exit.Failure<unknown, unknown>).cause)).toContain(
