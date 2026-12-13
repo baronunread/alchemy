@@ -117,7 +117,12 @@ export interface WorkerProps extends PlatformProps {
    * ```
    */
   consumes?: WorkerConsumes;
-  /** Bundler options, merged over Alchemy's defaults. */
+  /**
+   * Bundler options, merged over Alchemy's defaults.
+   *
+   * A Worker written without Effect is built unminified unless `build.output.minify` says otherwise: the engine that
+   * serves it, on the Cloud and in `alchemy dev`, cannot take a minified module that imports `cloudflare:workers`.
+   */
   build?: WorkerBuildOptions;
   /**
    * Rules that upload files a module imports as modules of their own, of the

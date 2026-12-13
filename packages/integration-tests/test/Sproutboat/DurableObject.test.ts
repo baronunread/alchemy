@@ -53,5 +53,5 @@ live(
       const gone = yield* Api.getApp({ project: project! }).pipe(Effect.flip);
       expect(gone._tag).toEqual("NotFound");
     }),
-  { timeout: 120_000, tags },
+  { timeout: 120_000, tags, retry: 0 },
 );

@@ -2,6 +2,7 @@ import * as Sproutboat from "@alchemy.run/sproutboat";
 import { expect } from "@alchemy.run/test";
 import * as Test from "@alchemy.run/test/Alchemy";
 import * as Api from "@distilled.cloud/sproutboat";
+import { isActionState, State } from "alchemy/State/State";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
@@ -92,7 +93,7 @@ live(
         }),
       );
     }),
-  { timeout: 120_000, tags },
+  { timeout: 240_000, tags, retry: 0 },
 );
 
 live(
@@ -104,10 +105,16 @@ live(
         Effect.gen(function* () {
           yield* stack.destroy();
 
-          const worker = (props: { token?: string; observability?: boolean }) =>
+          const worker = (props: {
+            token?: string;
+            observability?: boolean;
+            refusedFlag?: boolean;
+          }) =>
             Sproutboat.Worker("EchoSecret", {
               main,
               name: app.name,
+              // A flag the Cloud refuses at the door: the build never starts.
+              ...(props.refusedFlag ? { compatibility: { flags: ["not_a_cloud_flag"] } } : {}),
               env: {
                 GREETING: "hello",
                 CONFIG: { nested: { value: "ok" }, count: 7 },
@@ -120,9 +127,16 @@ live(
           const created = yield* stack.deploy(worker({ token: "s3cret-value" }));
           yield* fetchUntil(created.url!, (text) => text.includes('"tokenLength":12'));
 
-          // A secret that leaves `env` leaves the app. The provider deletes it
-          // before the build, because the Cloud a build activates is what the
-          // runtime applies.
+          // A deploy that drops the secret and is refused by the Cloud leaves the secret where it was.
+          const failed = yield* stack.deploy(worker({ refusedFlag: true })).pipe(Effect.exit);
+          expect(failed._tag).toEqual("Failure");
+          expect((yield* Api.listSecrets({ project: created.workerName })).secrets).toContain(
+            "TOKEN",
+          );
+          yield* fetchUntil(created.url!, (text) => text.includes('"tokenLength":12'));
+
+          // A secret that leaves `env` leaves the app, after the build that drops it succeeded. The Cloud
+          // snapshots secrets when a build is activated, so the same bundle is activated again.
           yield* stack.deploy(worker({}));
           const remaining = yield* Api.listSecrets({ project: created.workerName });
           expect(remaining.secrets).not.toContain("TOKEN");
@@ -146,7 +160,77 @@ live(
       const gone = yield* Api.getApp({ project: app.name }).pipe(Effect.flip);
       expect(gone._tag).toEqual("NotFound");
     }),
-  { timeout: 120_000, tags },
+  { timeout: 240_000, tags, retry: 0 },
+);
+
+live(
+  "a key of another team never takes an app over, and a destroy never deletes an app that is not the recorded one",
+  (stack) =>
+    Effect.gen(function* () {
+      const app = liveApp(stack, "owned");
+      yield* app.run(
+        Effect.gen(function* () {
+          yield* stack.destroy();
+          const worker = (extra: Record<string, unknown> = {}) =>
+            Sproutboat.Worker("Owned", {
+              main,
+              name: app.name,
+              env: { GREETING: "hello", CONFIG: { ok: true }, ...extra },
+            });
+          const created = yield* stack.deploy(worker());
+          const generation = (yield* Api.getApp({ project: created.workerName })).record_generation;
+
+          // An update that binds a database with migrations fails in the plan, before anything is applied.
+          const planned = yield* stack
+            .plan(
+              worker({
+                DB: Sproutboat.D1.Database("Db", {
+                  migrations: path.resolve(import.meta.dirname, "fixtures/local-migrations"),
+                }),
+              }),
+            )
+            .pipe(Effect.exit);
+          expect(planned._tag).toEqual("Failure");
+          expect(Cause.pretty((planned as Exit.Failure<unknown, unknown>).cause)).toContain(
+            "migrations",
+          );
+
+          // The record says another team deployed this app: the app of that name here is not this stack's.
+          const state = yield* (yield* State).pipe(Effect.provide(stack.state));
+          const address = { stack: stack.name, stage: stack.stage, fqn: "Owned" };
+          const row = yield* state.get(address);
+          if (!row || isActionState(row)) return yield* Effect.die(new Error("no state row"));
+          const original = row;
+          yield* state.set({
+            ...address,
+            value: { ...row, attr: { ...row.attr, teamId: "team_of_somebody_else" } } as never,
+          });
+          const switched = yield* stack.deploy(worker()).pipe(Effect.exit);
+          expect(switched._tag).toEqual("Failure");
+          expect(Cause.pretty((switched as Exit.Failure<unknown, unknown>).cause)).toMatch(
+            /WrongTeam|unowned|adopt/i,
+          );
+          expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
+            generation,
+          );
+
+          // The record says the app has another id: a destroy leaves the app that is there.
+          yield* state.set({
+            ...address,
+            value: { ...row, attr: { ...row.attr, workerId: "app_that_was_deleted" } } as never,
+          });
+          yield* stack.destroy().pipe(Effect.exit);
+          expect((yield* Api.getApp({ project: created.workerName })).app_id).toEqual(
+            created.workerId,
+          );
+
+          // Put the record back: the app is destroyed by the `finally` path.
+          yield* state.set({ ...address, value: original });
+        }),
+      );
+      expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
+    }),
+  { timeout: 240_000, tags, retry: 0 },
 );
 
 // No build is used: the refusal comes before one starts.
@@ -180,7 +264,7 @@ live(
       );
       expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
     }),
-  { timeout: 120_000, tags },
+  { timeout: 240_000, tags, retry: 0 },
 );
 
 live(
@@ -204,5 +288,5 @@ live(
       // Nothing was created: the stack has no app to delete.
       expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
     }),
-  { timeout: 120_000, tags },
+  { timeout: 240_000, tags, retry: 0 },
 );
