@@ -132,6 +132,17 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       );
       continue;
     }
+    // `Gateway.from(Api)` and `bindWorker(target, { entrypoint })` bind a named entrypoint, optionally with props.
+    // Sproutboat Cloud has no named entrypoints, so the call would reach the default export instead.
+    if (type === "service") {
+      const service = binding as { entrypoint?: unknown; props?: unknown };
+      if (service.entrypoint !== undefined || service.props !== undefined) {
+        unsupported.push(
+          `${binding.name}: a service binding to a named entrypoint or with props is not supported; Sproutboat Cloud serves a Worker's default export only`,
+        );
+        continue;
+      }
+    }
     // `WorkerBinding` is a closed union; the wire form is plain key/value data.
     const wire = toSnakeKeys(binding as unknown as Record<string, unknown>);
     if (type === "durable_object_namespace") {

@@ -64,6 +64,16 @@ export const unsupportedProps = (props: WorkerProps): string[] => {
   refuse(props.logpush !== undefined, "`logpush`");
   refuse(props.cache, "`cache`");
   refuse(props.entrypoints && Object.keys(props.entrypoints).length > 0, "`entrypoints`");
+  // An Effect Worker that lists `WorkerEntrypoint` classes (`entrypoints: [Gateway]`) exports them under `props.exports`.
+  // sproutd serves a Worker's default export only, so a named entrypoint would be dropped silently.
+  const namedEntrypoints = Object.entries(props.exports ?? {})
+    .filter(([, value]) => (value as { kind?: string }).kind === "entrypoint")
+    .map(([name]) => name);
+  refuse(
+    namedEntrypoints.length > 0,
+    `named entrypoints (${namedEntrypoints.join(", ")}): Sproutboat Cloud serves a Worker's default export only`,
+  );
+  refuse(props.prewarm, "`prewarm` (Construction runs on the first request on Sproutboat Cloud)");
   refuse(
     props.workersDev !== undefined,
     "`workersDev` (there is no workers.dev; an app has its own URL)",

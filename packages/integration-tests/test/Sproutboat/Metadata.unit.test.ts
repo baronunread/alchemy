@@ -6,6 +6,7 @@ import {
   toAppName,
   toWireBindings,
 } from "@alchemy.run/sproutboat/Metadata";
+import { unsupportedProps } from "@alchemy.run/sproutboat/Worker";
 import { describe, expect, it } from "@alchemy.run/test";
 import * as Redacted from "effect/Redacted";
 
@@ -48,7 +49,7 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
           { type: "d1", name: "DB", databaseId: "def" },
           { type: "r2_bucket", name: "BUCKET", bucketName: "ghi", jurisdiction: "eu" },
           { type: "queue", name: "JOBS", queueName: "jobs" },
-          { type: "service", name: "AUTH", service: "auth-app", entrypoint: "Api" },
+          { type: "service", name: "AUTH", service: "auth-app" },
         ],
       }),
     );
@@ -57,8 +58,25 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
       { type: "d1", name: "DB" },
       { type: "r2_bucket", name: "BUCKET" },
       { type: "queue", name: "JOBS", queue_name: "jobs" },
-      { type: "service", name: "AUTH", service: "auth-app", entrypoint: "Api" },
+      { type: "service", name: "AUTH", service: "auth-app" },
     ]);
+  });
+
+  it("refuses a service binding to a named entrypoint or with props instead of reaching the default export", () => {
+    const result = toWireBindings(
+      input({
+        bindings: [
+          { type: "service", name: "PLAIN", service: "auth-app" },
+          { type: "service", name: "AUTH_Gateway", service: "auth-app", entrypoint: "Gateway" },
+          { type: "service", name: "AUTH_Props", service: "auth-app", props: { tenant: "acme" } },
+        ] as never,
+      }),
+    );
+    expect(result.bindings).toEqual([{ type: "service", name: "PLAIN", service: "auth-app" }]);
+    expect(result.unsupported).toHaveLength(2);
+    expect(result.unsupported[0]).toContain("AUTH_Gateway");
+    expect(result.unsupported[0]).toContain("named entrypoint");
+    expect(result.unsupported[1]).toContain("AUTH_Props");
   });
 
   it("collects the Durable Object classes this Worker hosts and strips Alchemy-only hints", () => {
@@ -106,6 +124,28 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
       { type: "plain_text", name: "SELF", text: "https://my-app.team.sproutboat.app" },
     ]);
     expect(result.unsupported).toHaveLength(3);
+  });
+});
+
+describe("unsupportedProps", { tags: ["unit", "provider:sproutboat"] }, () => {
+  it("accepts Durable Objects and plain props", () => {
+    expect(unsupportedProps({ exports: { Counter: { kind: "durable-object" } } } as never)).toEqual(
+      [],
+    );
+  });
+
+  it("refuses the named entrypoints an Effect Worker lists, and prewarm", () => {
+    const refused = unsupportedProps({
+      exports: {
+        Gateway: { kind: "entrypoint", shape: {}, services: {} },
+        Counter: { kind: "durable-object" },
+      },
+      prewarm: true,
+    } as never);
+    expect(refused).toHaveLength(2);
+    expect(refused[0]).toContain("Gateway");
+    expect(refused[0]).not.toContain("Counter");
+    expect(refused[1]).toContain("prewarm");
   });
 });
 

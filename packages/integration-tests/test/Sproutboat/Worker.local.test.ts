@@ -9,6 +9,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as path from "pathe";
+import ObjectsApiLive, { ObjectsApi } from "./fixtures/objects-layout.ts";
 import { fetchUntil } from "./Http.ts";
 
 // `dev: true` is what `alchemy dev` runs: the Worker must run on Sproutboat's engine
@@ -137,4 +138,27 @@ local(
       yield* stack.destroy();
     }),
   { timeout: 180_000, tags: [...tags, "provider:sproutboat:d1", "provider:sproutboat:queue"] },
+);
+
+local(
+  "an Effect Worker that lists its Durable Objects under `objects` runs on the engine",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const worker = yield* stack.deploy(
+        Effect.gen(function* () {
+          return yield* ObjectsApi;
+        }).pipe(Effect.provide(ObjectsApiLive)),
+      );
+      expect(worker.url).toMatch(/^http:\/\/localhost:\d+$/);
+
+      const url = worker.url!;
+      const first = yield* fetchUntil(`${url}/hit`, (text) => text.includes('"n"'));
+      const second = yield* fetchUntil(`${url}/hit`, (text) => text.includes('"n"'));
+      expect(JSON.parse(second).n).toBe(JSON.parse(first).n + 1);
+
+      yield* stack.destroy();
+    }),
+  { timeout: 180_000, tags },
 );
