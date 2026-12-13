@@ -6,7 +6,7 @@ import Api from "./src/Api.ts";
 export default Alchemy.Stack(
   "SproutboatWorkerExample",
   {
-    // `Cloudflare.Worker` deploys to Sproutboat Cloud with this layer.
+    // `Sproutboat.Worker` deploys to Sproutboat Cloud with this layer; the stack needs no Cloudflare account.
     providers: Sproutboat.providers(),
     state: Alchemy.localState(),
   },

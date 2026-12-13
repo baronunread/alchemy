@@ -1030,7 +1030,7 @@ const SECTIONS: Section[] = [
   },
   {
     heading: "Sproutboat",
-    intro: "Deploy Cloudflare.Worker to Sproutboat Cloud with a team API key.",
+    intro: "Deploy Sproutboat.Worker to Sproutboat Cloud with a team API key.",
     pages: { slugs: ["sproutboat/index", "sproutboat/setup"] },
   },
   {

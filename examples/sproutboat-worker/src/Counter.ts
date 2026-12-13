@@ -1,11 +1,11 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Effect from "effect/Effect";
 
 /** A Durable Object with SQL storage. Its rows outlive every deploy. */
-export default class Counter extends Cloudflare.DurableObject<Counter>()(
+export default class Counter extends Sproutboat.DurableObject<Counter>()(
   "Counter",
   Effect.gen(function* () {
-    const state = yield* Cloudflare.DurableObjectState;
+    const state = yield* Sproutboat.DurableObjectState;
     return Effect.gen(function* () {
       yield* state.storage.sql.exec(
         "CREATE TABLE IF NOT EXISTS hits (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL)",

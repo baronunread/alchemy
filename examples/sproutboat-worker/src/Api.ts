@@ -1,11 +1,11 @@
-import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { HttpServerRequest } from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import Counter from "./Counter.ts";
 
-export default class Api extends Cloudflare.Worker<Api>()(
+export default class Api extends Sproutboat.Worker<Api>()(
   "Api",
   {
     main: import.meta.url,

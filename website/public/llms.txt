@@ -1318,9 +1318,9 @@ Better Auth as an Effect service on Workers and Lambda: a tutorial, sign-in prov
 
 ## Sproutboat
 
-Deploy Cloudflare.Worker to Sproutboat Cloud with a team API key.
+Deploy Sproutboat.Worker to Sproutboat Cloud with a team API key.
 
-- [Sproutboat](https://alchemy.run/sproutboat) — Deploy Alchemy Workers to Sproutboat Cloud with the same code and bindings you use for Cloudflare.
+- [Sproutboat](https://alchemy.run/sproutboat) — Deploy Alchemy Workers to Sproutboat Cloud with Sproutboat.Worker, which takes the code of a Cloudflare Worker.
 - [Setup](https://alchemy.run/sproutboat/setup) — Connect alchemy to Sproutboat Cloud — team API key and profiles.
 
 ## Axiom

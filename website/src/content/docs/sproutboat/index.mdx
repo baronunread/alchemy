@@ -1,23 +1,23 @@
 ---
 title: Sproutboat
-description: Deploy Alchemy Workers to Sproutboat Cloud with the same code and bindings you use for Cloudflare.
+description: Deploy Alchemy Workers to Sproutboat Cloud with Sproutboat.Worker, which takes the code of a Cloudflare Worker.
 ---
 
-[Sproutboat Cloud](https://sproutboat.com) runs Workers on its own runtime and gives each one a URL under `sproutboat.app`. `@alchemy.run/sproutboat` deploys a `Cloudflare.Worker` there.
+[Sproutboat Cloud](https://sproutboat.com) runs Workers on its own runtime and gives each one a URL under `sproutboat.app`. `@alchemy.run/sproutboat` deploys a `Sproutboat.Worker` there.
 
 **New to Sproutboat?** Connect your team in [Setup](/sproutboat/setup).
 
 ## A quick example
 
-The Worker is the one you would deploy to Cloudflare:
+`Sproutboat.Worker` is `Cloudflare.Worker` with another name:
 
 ```typescript
 // src/Api.ts
-import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Sproutboat from "@alchemy.run/sproutboat";
 import * as Effect from "effect/Effect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
-export default class Api extends Cloudflare.Worker<Api>()(
+export default class Api extends Sproutboat.Worker<Api>()(
   "Api",
   { main: import.meta.url, name: "my-api", env: { GREETING: "hello" } },
   Effect.gen(function* () {
@@ -26,7 +26,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
 ) {}
 ```
 
-Only the providers line changes:
+The stack registers the Sproutboat providers:
 
 ```typescript
 // alchemy.run.ts
@@ -47,12 +47,45 @@ export default Alchemy.Stack(
 
 `alchemy deploy` builds the Worker with the same bundler it uses for Cloudflare and uploads the result. The app is live at `https://my-api.<team>.sproutboat.app` once a host has applied it. Deploy again with no changes and nothing is uploaded; change a var, a secret or the code and the app updates in place.
 
+A stack of Sproutboat resources creates nothing on Cloudflare and needs no Cloudflare account or credentials.
+
+## From Cloudflare to Sproutboat
+
+Moving a Worker is a rename of `Cloudflare` to `Sproutboat`. The bindings are named the same, and so are their capabilities and clients.
+
+| Cloudflare | Sproutboat |
+| --- | --- |
+| `Cloudflare.Worker` | `Sproutboat.Worker` |
+| `Cloudflare.KV.Namespace`, `Cloudflare.KV.ReadWriteNamespace` | `Sproutboat.KV.Namespace`, `Sproutboat.KV.ReadWriteNamespace` |
+| `Cloudflare.D1.Database`, `Cloudflare.D1.QueryDatabase` | `Sproutboat.D1.Database`, `Sproutboat.D1.QueryDatabase` |
+| `Cloudflare.R2.Bucket`, `Cloudflare.R2.ReadWriteBucket` | `Sproutboat.R2.Bucket`, `Sproutboat.R2.ReadWriteBucket` |
+| `Cloudflare.Queues.Queue`, `Cloudflare.Queues.WriteQueue` | `Sproutboat.Queues.Queue`, `Sproutboat.Queues.WriteQueue` |
+| `Cloudflare.DurableObject`, `Cloudflare.DurableObjectState` | `Sproutboat.DurableObject`, `Sproutboat.DurableObjectState` |
+| `Cloudflare.cron`, `Cloudflare.bindWorker`, `Cloudflare.Fetch` | `Sproutboat.cron`, `Sproutboat.bindWorker`, `Sproutboat.Fetch` |
+
+Four things are not a rename:
+
+- **Queue consumers.** A Worker consumes the queue it binds. An Effect Worker calls `Sproutboat.Queues.consumeQueueMessages(queue, handler)`, and a Worker written without Effect lists the queue in `consumes: { JOBS: { batchSize: 5 } }`. There is no `Consumer` resource.
+- **Storage belongs to the Worker.** Sproutboat gives each app its own KV namespace, D1 database, R2 bucket and queue per binding name. A resource such as `Sproutboat.KV.Namespace` creates nothing on its own and is not shared: bind it from one Worker.
+- **D1 `migrations`** run in `alchemy dev`. Sproutboat Cloud has no migration step yet, so deploying a Worker that binds a database with `migrations` is refused with a message.
+- **State does not carry over.** A `Cloudflare.Worker` and a `Sproutboat.Worker` are different resource types, so changing the name in an existing stack plans a new Worker.
+
+## Next to Cloudflare
+
+Both sets of providers can sit in one stack. A Cloudflare resource and a Sproutboat resource never share state:
+
+```typescript
+providers: Layer.mergeAll(Cloudflare.providers(), Sproutboat.providers()),
+```
+
 ## What is supported
 
-- Vars (`env` strings and JSON), secrets (`Redacted` values in `env`) and Durable Object classes.
-- Cron triggers, service bindings to another Worker in the same team, and KV, D1, R2 and Queue bindings are passed to Sproutboat Cloud in the metadata of the upload. They are not covered by the live tests yet, and a stack cannot declare the KV, D1, R2 and Queue resources without Cloudflare credentials. Each app gets its own storage per binding name.
+- Vars (`env` strings and JSON), secrets (`Redacted` values in `env`) and Durable Object classes, listed under `objects` or yielded by the Worker's program.
+- KV, D1, R2 and Queue bindings, cron triggers, and service bindings to another Worker of the same team (`Sproutboat.bindWorker`, `Sproutboat.Fetch`). They are passed to Sproutboat Cloud in the metadata of the upload, and the live suite does not cover them yet.
 
-Static assets, routes, custom domains and Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows) are refused with a message that names the prop, and so are Worker settings Sproutboat Cloud has no equivalent for (`limits`, `placement`, `observability`, `logpush`, `cache`, `entrypoints`, `prewarm`, `workersDev`, `access`, `tags` and others). The refusal also applies to a Worker that is already deployed: adding one of them plans an update, which fails with the message, instead of planning "no changes". Named entrypoints are refused too: a Worker that lists `WorkerEntrypoint` classes under `entrypoints`, and a service binding made with `Gateway.from(Api)` or `bindWorker(target, { entrypoint })`, because Sproutboat Cloud serves a Worker's default export only. Durable Objects listed under `objects` deploy as before. Custom domains are managed with the Sproutboat CLI.
+What Sproutboat Cloud has no equivalent for is not a prop of `Sproutboat.Worker`: static assets, routes, custom domains, tail consumers, `limits`, `placement`, `observability`, `logpush`, `cache`, `prewarm`, `workersDev`, `access`, `tags`, and the Cloudflare-only bindings (AI, Browser, Hyperdrive, Vectorize, Workflows). A stack that passes one anyway, written without types or cast in, is refused with a message that names the prop, and the refusal also applies to a Worker that is already deployed: adding one plans an update, which fails with the message, instead of planning "no changes".
+
+Named entrypoints are refused: a Worker that lists `entrypoints`, and a service binding made with an `entrypoint` or `props`, because Sproutboat Cloud serves a Worker's default export only. Custom domains are managed with the Sproutboat CLI.
 
 `alchemy dev` does not deploy to Sproutboat Cloud: the Worker runs on your machine, on Sproutboat's own engine, not on workerd. See [Local development](/sproutboat/setup#local-development).
 
