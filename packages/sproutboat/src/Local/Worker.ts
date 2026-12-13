@@ -32,6 +32,8 @@ import { LOCAL_PROVIDERS_URL } from "./Url.ts";
 interface Served {
   readonly name: string;
   readonly worker: DevWorkerHandle;
+  readonly host: string;
+  readonly port: number;
   modules: DevModule[];
 }
 
@@ -108,14 +110,14 @@ export const LocalWorkerProvider = () =>
             fromEnv[binding.name] = binding.text;
         }
         const projectDir = yield* Effect.sync(() => process.cwd());
-        const inherited = yield* Effect.sync(() => ({ ...process.env }));
         const vars = yield* Effect.tryPromise({
           try: () =>
             library.resolveDevVars({
               projectDir,
               // Nothing is declared: a `Redacted` env value has its own value, so a missing `.dev.vars` is not a missing secret.
               declared: [],
-              inherited,
+              // Nothing is declared, so no variable of this process is looked up.
+              inherited: {},
             }),
           catch: toUnavailable,
         });
@@ -229,9 +231,19 @@ export const LocalWorkerProvider = () =>
           const run = Effect.runForkWith(yield* Effect.context<never>());
 
           // `fqn` keys the build’s cache; a rebuild on change goes through the watcher, so the stream below is the source of bundles.
-          const bundles = yield* watchBundle(
-            buildInputOf({ id, props, stack: { name: stack.name, stage: stack.stage } }),
-          ).pipe(Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), fqn)));
+          const input = yield* buildInputOf({
+            id,
+            props,
+            stack: { name: stack.name, stage: stack.stage },
+          }).pipe(
+            Effect.mapError(
+              (error) =>
+                new SproutboatLocalDevBuildError({ worker: config.name, message: error.message }),
+            ),
+          );
+          const bundles = yield* watchBundle(input).pipe(
+            Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), fqn)),
+          );
 
           const firstServe = yield* Deferred.make<
             void,
@@ -253,7 +265,16 @@ export const LocalWorkerProvider = () =>
             mainModule: string,
           ) {
             const built = yield* metadataFor(config, mainModule, secrets);
-            const existing = served.get(fqn);
+            let existing = served.get(fqn);
+            // A new address is a new process: the one serving keeps the host and port it was started with.
+            if (
+              existing !== undefined &&
+              (existing.host !== config.host || existing.port !== config.port)
+            ) {
+              yield* Effect.promise(() => existing!.worker.stop());
+              served.delete(fqn);
+              existing = undefined;
+            }
             if (existing === undefined) {
               const worker = yield* Effect.tryPromise({
                 try: () =>
@@ -267,7 +288,9 @@ export const LocalWorkerProvider = () =>
                     onExit: (code) => {
                       // A signal (SIGINT 130, SIGKILL 137, SIGTERM 143) is the user stopping dev, not a crash.
                       if (code === 130 || code === 137 || code === 143) return;
-                      // The sprout died on its own: the next plan reports an update and starts a new one.
+                      // The sprout died on its own: the next plan reports an update and starts a new one, and the handle of
+                      // the dead one is dropped so that the new start serves a process of its own.
+                      served.delete(fqn);
                       run(
                         Effect.logError(
                           `${config.name} exited with status ${code}; fix it and save to rebuild`,
@@ -281,7 +304,13 @@ export const LocalWorkerProvider = () =>
                     ? toUnavailable(error)
                     : failBuild(config.name, error),
               });
-              served.set(fqn, { name: config.name, worker, modules });
+              served.set(fqn, {
+                name: config.name,
+                worker,
+                modules,
+                host: config.host,
+                port: config.port,
+              });
               return { url: worker.url, editToReadyMs: undefined };
             }
             existing.modules = modules;
