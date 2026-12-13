@@ -1,13 +1,12 @@
 import {
-  makeD1MigrationExecutor,
-  type D1QueryResult,
-} from "@alchemy.run/cloudflare/D1/ApplyMigrations";
-import {
   diffMigrations,
+  inlineSqlParams,
+  MigrationError,
   migrationsAttrs,
   migrationsInputOf,
   runMigrations,
   stampedOf,
+  type SqlExecutor,
 } from "@alchemy.run/sql/Migrations";
 import { splitSqliteStatements } from "@alchemy.run/sql/SqlFile";
 import { isResolved } from "alchemy/Diff";
@@ -21,6 +20,43 @@ import { resolveName } from "../internal/Named.ts";
 import { localDatabaseId } from "../Metadata.ts";
 import { SproutboatDevEngine } from "./Engine.ts";
 import { LOCAL_PROVIDERS_URL } from "./Url.ts";
+
+/** The answer to one statement, in the shape of the D1 HTTP API. */
+interface D1QueryResult {
+  result: Array<{ results?: unknown; success?: boolean | null; meta?: unknown }>;
+}
+
+/**
+ * Adapt a function that runs SQL on the engine's file into the migration engine's executor: parameters are inlined as SQL
+ * literals (only the migration table's own bookkeeping has any), and a batch is one multi-statement run, which `runSql` puts in
+ * a transaction.
+ */
+const makeD1MigrationExecutor = <E>(
+  raw: (sql: string) => Effect.Effect<D1QueryResult, E>,
+): SqlExecutor => ({
+  dialect: "sqlite",
+  query: (sql, params) =>
+    raw(params && params.length > 0 ? inlineSqlParams(sql, params, "sqlite") : sql).pipe(
+      Effect.map((result) => (result.result[0]?.results ?? []) as Array<Record<string, unknown>>),
+      Effect.mapError(
+        (cause) => new MigrationError({ message: `D1 query failed: ${String(cause)}`, cause }),
+      ),
+    ),
+  batch: (statements) =>
+    raw(
+      statements
+        .map((statement) => statement.trim())
+        .filter((statement) => statement.length > 0)
+        .map((statement) => (statement.endsWith(";") ? statement : `${statement};`))
+        .join("\n"),
+    ).pipe(
+      Effect.asVoid,
+      Effect.mapError(
+        (cause) =>
+          new MigrationError({ message: `D1 migration batch failed: ${String(cause)}`, cause }),
+      ),
+    ),
+});
 
 export class LocalD1QueryError extends Data.TaggedError("SproutboatLocalD1QueryError")<{
   readonly message: string;

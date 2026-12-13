@@ -16,9 +16,6 @@
       "path": "../alchemy/tsconfig.json"
     },
     {
-      "path": "../cloudflare/tsconfig.json"
-    },
-    {
       "path": "../sql/tsconfig.json"
     }
   ]

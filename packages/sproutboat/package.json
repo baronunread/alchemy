@@ -83,7 +83,6 @@
     "build:package": "node scripts/build.ts"
   },
   "dependencies": {
-    "@alchemy.run/cloudflare": "workspace:*",
     "@alchemy.run/cloudflare-runtime": "workspace:*",
     "@alchemy.run/sql": "workspace:*",
     "@cloudflare/workers-types": "catalog:",
@@ -101,8 +100,14 @@
     "typescript": "catalog:"
   },
   "peerDependencies": {
+    "@sproutboat/dev": "^0.1.0",
     "alchemy": "workspace:*",
     "effect": "catalog:"
+  },
+  "peerDependenciesMeta": {
+    "@sproutboat/dev": {
+      "optional": true
+    }
   },
   "alchemy": {
     "contributes": [

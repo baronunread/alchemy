@@ -13616,9 +13616,6 @@ importers:
 
   packages/sproutboat:
     dependencies:
-      '@alchemy.run/cloudflare':
-        specifier: workspace:*
-        version: link:../cloudflare
       '@alchemy.run/cloudflare-runtime':
         specifier: workspace:*
         version: link:../cloudflare-runtime
