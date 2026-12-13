@@ -269,7 +269,8 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
           });
         }),
     }),
-    // Ctrl-C or an engine shutdown: stop the build rather than leave it running.
+    // A failed poll, Ctrl-C or an engine shutdown: stop the build rather than leave it running.
+    Effect.tapError(() => cancelBuild({ id: started.id }).pipe(Effect.ignore)),
     Effect.onInterrupt(() => cancelBuild({ id: started.id }).pipe(Effect.ignore)),
   );
   if (build.state !== "ready") {

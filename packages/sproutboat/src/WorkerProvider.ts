@@ -13,12 +13,7 @@ import { DeleteTimeout, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import { resolveName } from "./internal/AppName.ts";
 import { buildInputOf, compatibilityOf } from "./internal/Build.ts";
 import { buildBundle } from "./internal/Bundle.ts";
-import {
-  deployBundle,
-  waitUntilApplied,
-  type BundleMetadata,
-  type Module,
-} from "./internal/Deploy.ts";
+import { deployBundle, type BundleMetadata, type Module } from "./internal/Deploy.ts";
 import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import { compatibilityDateOf, MIN_COMPATIBILITY_DATE, moduleType } from "./Metadata.ts";
 import { unsupportedProps, Worker } from "./Worker.ts";
@@ -36,6 +31,17 @@ const emptyHash = { bundle: undefined };
 
 const unwrap = (value: unknown): unknown =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value;
+
+const refusal = (id: string, refused: readonly string[]) =>
+  Effect.fail(
+    new UnsupportedWorkerConfig({
+      message: `Worker "${id}" cannot be deployed to Sproutboat Cloud: ${refused.join("; ")}`,
+    }),
+  );
+
+/** The hash of what is uploaded beside the code, secret values included: a change to any of it is an update. */
+const metadataHashOf = (metadata: unknown) =>
+  sha256Object(JSON.parse(JSON.stringify(metadata, (_key, value) => unwrap(value))));
 
 /**
  * The Sproutboat provider for `Sproutboat.Worker`.
@@ -74,6 +80,20 @@ export const LiveWorkerProvider = () =>
 
       const buildInput = (id: string, props: WorkerProps) =>
         buildInputOf({ id, props, stack: { name: stack.name, stage: stack.stage } });
+
+      /**
+       * Whether `app` is the one `output` records: the same team, and the same app id (an app deleted out of band and created
+       * again under the name is another app, and this stack never created it).
+       */
+      const isRecorded = (
+        output: Worker["Attributes"],
+        owner: { id: string },
+        app: { app_id?: string | undefined },
+      ) =>
+        output.teamId === owner.id &&
+        (app.app_id === undefined ||
+          output.workerId === output.workerName ||
+          output.workerId === app.app_id);
 
       /**
        * The team the key belongs to, and the pin `SPROUTBOAT_TEAM` places on it:
@@ -161,7 +181,10 @@ export const LiveWorkerProvider = () =>
           const app = yield* observe(project);
           if (app === undefined) return undefined;
           const crons = app.spec?.crons ?? [];
-          if (output !== undefined) {
+          const owner = yield* team(project);
+          // The recorded app is the one this stack created. An app of that name on another team (the key was swapped), or one
+          // created again after the recorded one was deleted, is not: it is reported as unowned, so only `--adopt` takes it.
+          if (output !== undefined && isRecorded(output, owner, app)) {
             // Observation over assumption: a Worker's crons can change without
             // this stack (a CLI deploy). Secrets are narrowed to the names the
             // stack itself set: `drift --repair` reconciles from these
@@ -189,7 +212,6 @@ export const LiveWorkerProvider = () =>
           }
           // The app exists but this stack has no record of deploying it, and an
           // app carries no ownership marker: leave the takeover to `--adopt`.
-          const owner = yield* team();
           return Unowned(
             attributes({
               project,
@@ -211,35 +233,29 @@ export const LiveWorkerProvider = () =>
           const nextName = news.name ?? project;
           if (nextName !== project) return { action: "replace" } as const;
           if (output === undefined) return undefined;
-          // Settings Sproutboat has no equivalent for must reach `reconcile`, which
-          // refuses them; a noop here would let them slip in on a deployed Worker.
-          if (unsupportedProps(news).length > 0) return { action: "update" } as const;
+          // What Sproutboat Cloud has no equivalent for fails the plan, before any other resource of the stack is applied.
+          // (A first deploy has no `diff`: its props are refused when the Worker is declared, and its bindings in `reconcile`.)
+          const unsupported = unsupportedProps(news);
+          if (unsupported.length > 0) return yield* refusal(id, unsupported);
           if (!Array.isArray(newBindings) || !isResolved(newBindings)) return undefined;
+          const planned = metadataOf({
+            props: news,
+            bindings: newBindings as WorkerBindings,
+            project,
+          });
+          if (planned.unsupported.length > 0) return yield* refusal(id, planned.unsupported);
 
           // `stripEffects` keeps plain data only, so it drops the hook
           // functions of `build` plugins. Hashing builds the bundle, which
           // needs them as written.
-          const bundle = yield* buildBundle(
-            buildInput(
-              id,
-              (desired as WorkerProps).build === undefined
-                ? news
-                : { ...news, build: (desired as WorkerProps).build },
-            ),
-          );
+          const bundle = yield* buildInput(
+            id,
+            (desired as WorkerProps).build === undefined
+              ? news
+              : { ...news, build: (desired as WorkerProps).build },
+          ).pipe(Effect.flatMap(buildBundle));
           if (bundle.hash !== output.hash?.bundle) return { action: "update" } as const;
-          const metadata = yield* sha256Object(
-            JSON.parse(
-              JSON.stringify(
-                metadataOf({
-                  props: news,
-                  bindings: newBindings as WorkerBindings,
-                  project,
-                }),
-                (_key, value) => unwrap(value),
-              ),
-            ),
-          );
+          const metadata = yield* metadataHashOf(planned);
           return output.hash?.metadata === metadata
             ? ({ action: "noop" } as const)
             : ({ action: "update" } as const);
@@ -249,27 +265,32 @@ export const LiveWorkerProvider = () =>
           // Observe: who owns the key, and what the app is called.
           const project = output?.workerName ?? (yield* resolveName(id, news.name));
           const owner = yield* team();
+          const existing = yield* observe(project);
           if (output !== undefined && output.teamId !== owner.id) {
             // The key belongs to another team than the one this Worker was
-            // deployed with. A replacement cannot move the app (the old
-            // generation's delete would run with the new key and target the
-            // new team's app of the same name), so the old app stays where it
-            // is and the deploy continues on the new team.
+            // deployed with. When the new team already has an app of that name,
+            // this stack never created it: building over it would overwrite its
+            // code and secrets. Refuse, as `delete` does.
+            if (existing !== undefined) {
+              return yield* new WrongTeam({
+                project,
+                expected: output.teamId,
+                actual: owner.id,
+                message: `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}), which already has an app named "${project}" that this stack did not create. Refusing to deploy over it: use the key of team ${output.teamId}, give the Worker another \`name\`, or take the app over with \`--adopt\`.`,
+              });
+            }
+            // The new team has no such app. A replacement cannot move the app (the old generation's delete would run with the
+            // new key and target the new team's app of the same name), so the old app stays where it is and the deploy
+            // continues on the new team.
             yield* Effect.logWarning(
               `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}). It now deploys to ${owner.slug}; the app on team ${output.teamId} is not deleted.`,
             );
           }
-          const existing = yield* observe(project);
           const host = hostOf(existing, project, owner.slug);
 
-          const refused = unsupportedProps(news);
           const metadata = metadataOf({ props: news, bindings, project });
-          refused.push(...metadata.unsupported);
-          if (refused.length > 0) {
-            return yield* new UnsupportedWorkerConfig({
-              message: `Worker "${id}" cannot be deployed to Sproutboat Cloud: ${refused.join("; ")}`,
-            });
-          }
+          const refused = [...unsupportedProps(news), ...metadata.unsupported];
+          if (refused.length > 0) return yield* refusal(id, refused);
 
           // The Cloud refuses a bundle built for a date before
           // MIN_COMPATIBILITY_DATE. Raising it changes what the Worker runs
@@ -286,7 +307,7 @@ export const LiveWorkerProvider = () =>
 
           // Build with the bundler the Cloudflare provider uses, behind Sproutboat's own entry.
           yield* session.note(`Building ${project}`, { kind: "status" });
-          const built = yield* buildBundle(buildInput(id, news));
+          const built = yield* buildInput(id, news).pipe(Effect.flatMap(buildBundle));
 
           const modules: Module[] = [];
           const encoder = yield* Effect.sync(() => new TextEncoder());
@@ -313,58 +334,41 @@ export const LiveWorkerProvider = () =>
             stack,
           });
 
-          // A secret that left `env` leaves the app too. Only the names this
-          // stack set before are touched, never a secret set some other way.
-          // This runs BEFORE the build: the Cloud snapshots an app's secrets
-          // when a build is activated, so a delete through the secrets API alone
-          // leaves the running module with the old value (verified live on
-          // 2026-12-01: the API listed no secret and the app still answered with
-          // it until the next build). The build that follows picks up the
-          // smaller set.
           const secretNames = secretNamesOf(metadata.bindings);
           const removed = (output?.secretNames ?? []).filter((name) => !secretNames.includes(name));
-          if (removed.length > 0) {
-            const patched = yield* patchSecrets({ project, delete: removed }).pipe(
-              Effect.map((patch) => patch.record_generation),
-              Effect.catchTag("NotFound", () => Effect.succeed(undefined)),
-            );
-            if (patched !== undefined) {
-              // The delete is a write of its own and restarts the app; the
-              // build below writes the authoritative generation. A slow or
-              // failed apply of this intermediate generation is not a deploy
-              // failure, so it is reported and the build goes on.
-              yield* waitUntilApplied({
-                project,
-                generation: patched,
-                timeout: "45 seconds",
-              }).pipe(
-                Effect.catchTags({
-                  SproutboatApplyFailed: (error) => Effect.logWarning(error.message),
-                  SproutboatDeployTimeout: (error) => Effect.logWarning(error.message),
-                }),
-              );
-            }
-          }
 
           // Ensure + sync: one build creates the app or updates it in place.
           yield* session.note(`Deploying ${project} (${modules.length} modules)`, {
             kind: "status",
           });
-          const deployed = yield* deployBundle({
+          const deploy = deployBundle({
             project,
             host,
             modules,
             metadata: wireMetadata,
             client: CLIENT,
           });
+          let deployed = yield* deploy;
 
-          const metadataHash = yield* sha256Object(
-            JSON.parse(
-              JSON.stringify(metadataOf({ props: news, bindings, project }), (_key, value) =>
-                unwrap(value),
-              ),
-            ),
-          );
+          // A secret that left `env` leaves the app too. Only the names this stack set before are touched, never a secret
+          // set some other way. It goes AFTER the build, so a build that fails leaves the app as it was, with its secret.
+          // The Cloud snapshots an app's secrets when a build is activated, so deleting through the secrets API alone leaves
+          // the running module with the old value (verified live on 2026-12-01). The same bundle and metadata answer from
+          // the Cloud's build cache, so uploading them again activates a generation with the smaller set without a new build.
+          if (removed.length > 0) {
+            const gone = yield* patchSecrets({ project, delete: removed }).pipe(
+              Effect.as(true),
+              Effect.catchTag("NotFound", () => Effect.succeed(false)),
+            );
+            if (gone) {
+              yield* session.note(`Removing ${removed.join(", ")} from ${project}`, {
+                kind: "status",
+              });
+              deployed = yield* deploy;
+            }
+          }
+
+          const metadataHash = yield* metadataHashOf(metadata);
           const liveHost = hostOf(deployed.app, project, owner.slug);
           yield* session.note(
             `${project} is live at https://${liveHost} (generation ${deployed.generation})`,
@@ -397,6 +401,16 @@ export const LiveWorkerProvider = () =>
               actual: owner.id,
               message: `Worker "${output.workerName}" was deployed to team ${output.teamId}, but the API key belongs to team ${owner.id} (${owner.slug}). Refusing to delete the app of that name on '${owner.slug}'; run the destroy with the key of the team that deployed it.`,
             });
+          }
+          // Only the app this stack created. One deleted out of band and created again under the name (with another key, or by
+          // hand) is someone else's.
+          const found = yield* observe(output.workerName);
+          if (found === undefined) return;
+          if (!isRecorded(output, owner, found)) {
+            yield* Effect.logWarning(
+              `app "${output.workerName}" is not the app this stack created (its id is ${found.app_id}, the stack recorded ${output.workerId}); it is left alone and the stack's record is dropped.`,
+            );
+            return;
           }
           yield* deleteApp({ project: output.workerName }).pipe(
             Effect.catchTag("NotFound", () => Effect.void),
