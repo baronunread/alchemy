@@ -21,10 +21,11 @@ export interface Bucket extends Resource<
  * An R2 bucket on Sproutboat Cloud: an object store a Worker reaches through
  * a binding.
  *
- * A bucket is a binding, not an account-level store. Sproutboat gives each
- * app its own bucket per binding name, so the resource creates nothing on its
- * own: the bucket exists once a Worker that binds it is deployed, and a
- * Worker never reads another Worker's bucket. Bind a bucket from one Worker.
+ * A bucket is a binding. Sproutboat keeps each app's data private to the app,
+ * under the binding's name, and sharing a store between apps is not supported
+ * yet. So the resource creates nothing on its own: the bucket exists once a
+ * Worker that binds it is deployed, and a Worker never reads another Worker's
+ * bucket. Bind a bucket from one Worker.
  *
  * The capability names (`ReadWriteBucket`, `ReadBucket`, `WriteBucket`) and
  * the client are those of `Cloudflare.R2`.

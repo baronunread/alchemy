@@ -29,11 +29,11 @@ Moving a Worker is a rename of `Cloudflare` to `Sproutboat`: `Sproutboat.Worker`
 
 What is not a rename:
 
-- Sproutboat gives each app its own KV namespace, D1 database, R2 bucket and queue per binding name. The resources create nothing themselves; bind one from one Worker.
+- Sproutboat keeps each app's KV namespace, D1 database, R2 bucket and queues private to the app, under the binding's name; sharing a store between apps is not supported yet. The resources create nothing themselves; bind one from one Worker.
 - A Worker consumes the queue it binds: `Sproutboat.Queues.consumeQueueMessages` in an Effect Worker, `consumes: { JOBS: { batchSize: 5 } }` in a Worker written without Effect. There is no `Consumer` resource.
 - D1 `migrations` are applied by `alchemy dev`. Sproutboat Cloud has no migration step yet, so a deploy of a Worker that binds a database with `migrations` is refused with a message.
 - What Sproutboat Cloud has no equivalent for is not a prop: assets, routes, custom domains, tail consumers, `limits`, `placement`, `observability`, `logpush`, `cache`, `prewarm`, `workersDev`, `access`, `tags`, named entrypoints (`entrypoints`, a service binding with an `entrypoint` or `props`) and the Cloudflare-only bindings. Passing one anyway, untyped or cast, is refused with a message that names it.
-- A `Cloudflare.Worker` in an existing stack's state is another resource type: renaming it plans a new Worker.
+- A `Cloudflare.Worker` in an existing stack's state is another resource type: with only `Sproutboat.providers()` in the layer, the plan stops with a `MissingProviderError` for the old row, and a resource that leaves the program is destroyed. `Worker.URL` is not provided yet.
 
 ## Credentials
 

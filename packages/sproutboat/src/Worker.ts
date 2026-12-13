@@ -1,4 +1,3 @@
-import type { ModuleRule } from "@alchemy.run/cloudflare/Workers/Sources/Prebuilt";
 import type { Dependencies } from "alchemy/Dependencies";
 import type { InputProps } from "alchemy/Input";
 import type { Named, Tag } from "alchemy/Named";
@@ -25,6 +24,7 @@ import type * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import type * as Redacted from "effect/Redacted";
 import { UnsupportedWorkerConfig } from "./Errors.ts";
+import type { ModuleRule } from "./internal/Bundle.ts";
 import type { Providers } from "./Providers.ts";
 import type { MessagesProps } from "./Queues/EventSource.ts";
 import type { WorkerBindingContract } from "./WorkerBinding.ts";
@@ -158,10 +158,8 @@ export interface WorkerAttributes {
   secretNames: string[];
   /** What the last deploy was built from, so an unchanged Worker is not uploaded again. */
   hash?: {
-    assets: string | undefined;
+    /** Hash of the built code. */
     bundle: string | undefined;
-    input: string | undefined;
-    additionalWorkspaces: string[] | undefined;
     /** Hash of everything uploaded beside the code: bindings, vars, the compatibility date. */
     metadata?: string | undefined;
   };

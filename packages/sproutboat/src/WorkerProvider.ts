@@ -1,6 +1,5 @@
 import * as Sproutboat from "@distilled.cloud/sproutboat";
 import { Unowned } from "alchemy/AdoptPolicy";
-import { dotAlchemyDirectory } from "alchemy/AlchemyContext";
 import { isResolved, stripEffects } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import type { ResourceBinding } from "alchemy/Resource";
@@ -12,7 +11,8 @@ import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import { DeleteTimeout, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import { resolveName } from "./internal/AppName.ts";
-import { compatibilityOf, sourceContextOf, sourceOf } from "./internal/CloudflareBuild.ts";
+import { buildInputOf, compatibilityOf } from "./internal/Build.ts";
+import { buildBundle } from "./internal/Bundle.ts";
 import {
   deployBundle,
   waitUntilApplied,
@@ -32,12 +32,7 @@ const DEFAULT_APP_DOMAIN = "sproutboat.app";
 /** What Sproutboat Cloud reports as the sender of a bundle (`build.client`). */
 const CLIENT = { name: "alchemy" } as const;
 
-const emptyHash = {
-  assets: undefined,
-  bundle: undefined,
-  input: undefined,
-  additionalWorkspaces: undefined,
-};
+const emptyHash = { bundle: undefined };
 
 const unwrap = (value: unknown): unknown =>
   Redacted.isRedacted(value) ? Redacted.value(value) : value;
@@ -57,7 +52,6 @@ export const LiveWorkerProvider = () =>
     Worker,
     Effect.gen(function* () {
       const stack = yield* Stack;
-      const dotAlchemy = yield* dotAlchemyDirectory;
       const getWhoami = yield* Sproutboat.getWhoami;
       const getApp = yield* Sproutboat.getApp;
       const deleteApp = yield* Sproutboat.deleteApp;
@@ -78,15 +72,8 @@ export const LiveWorkerProvider = () =>
         app?.routes?.find((route) => route.kind === "platform" && route.host)?.host ??
         `${project}.${slug}.${appDomain}`;
 
-      const sourceContext = (id: string, fqn: string, workerName: string, props: WorkerProps) =>
-        sourceContextOf({
-          dotAlchemy,
-          id,
-          fqn,
-          workerName,
-          props,
-          stack: { name: stack.name, stage: stack.stage },
-        });
+      const buildInput = (id: string, props: WorkerProps) =>
+        buildInputOf({ id, props, stack: { name: stack.name, stage: stack.stage } });
 
       /**
        * The team the key belongs to, and the pin `SPROUTBOAT_TEAM` places on it:
@@ -217,7 +204,7 @@ export const LiveWorkerProvider = () =>
           );
         }),
 
-        diff: Effect.fn(function* ({ id, fqn, news: desired, olds, output, newBindings }) {
+        diff: Effect.fn(function* ({ id, news: desired, olds, output, newBindings }) {
           const news = stripEffects(desired);
           if (!isResolved(news)) return undefined;
           const project = output?.workerName ?? (yield* resolveName(id, olds?.name));
@@ -229,23 +216,18 @@ export const LiveWorkerProvider = () =>
           if (unsupportedProps(news).length > 0) return { action: "update" } as const;
           if (!Array.isArray(newBindings) || !isResolved(newBindings)) return undefined;
 
-          const source = yield* sourceOf(
-            // `stripEffects` keeps plain data only, so it drops the hook
-            // functions of `build` plugins. Hashing builds the bundle, which
-            // needs them as written.
-            (desired as WorkerProps).build === undefined
-              ? news
-              : { ...news, build: (desired as WorkerProps).build },
+          // `stripEffects` keeps plain data only, so it drops the hook
+          // functions of `build` plugins. Hashing builds the bundle, which
+          // needs them as written.
+          const bundle = yield* buildBundle(
+            buildInput(
+              id,
+              (desired as WorkerProps).build === undefined
+                ? news
+                : { ...news, build: (desired as WorkerProps).build },
+            ),
           );
-          const slots = yield* source.hash(sourceContext(id, fqn, project, news), output.hash);
-          // Compare every slot the source owns, as Cloudflare's provider does:
-          // a source whose code lives in `input` (vite-style sources) would
-          // otherwise plan a noop for a code change.
-          const changed = (["bundle", "input", "assets"] as const).some((slot) => {
-            const next = slots[slot];
-            return next !== undefined && next !== output.hash?.[slot];
-          });
-          if (changed) return { action: "update" } as const;
+          if (bundle.hash !== output.hash?.bundle) return { action: "update" } as const;
           const metadata = yield* sha256Object(
             JSON.parse(
               JSON.stringify(
@@ -263,7 +245,7 @@ export const LiveWorkerProvider = () =>
             : ({ action: "update" } as const);
         }),
 
-        reconcile: Effect.fn(function* ({ id, fqn, news, output, bindings, session }) {
+        reconcile: Effect.fn(function* ({ id, news, output, bindings, session }) {
           // Observe: who owns the key, and what the app is called.
           const project = output?.workerName ?? (yield* resolveName(id, news.name));
           const owner = yield* team();
@@ -302,24 +284,13 @@ export const LiveWorkerProvider = () =>
             );
           }
 
-          // Build with the Cloudflare provider's own source builder.
+          // Build with the bundler the Cloudflare provider uses, behind Sproutboat's own entry.
           yield* session.note(`Building ${project}`, { kind: "status" });
-          const source = yield* sourceOf(news);
-          const built = yield* source.build(sourceContext(id, fqn, project, news));
-          if (built.assets !== undefined) {
-            return yield* new UnsupportedWorkerConfig({
-              message: `Worker "${id}" builds static assets, which Sproutboat Cloud does not take through a bundle build yet.`,
-            });
-          }
-          if (built.bundle === undefined) {
-            return yield* new UnsupportedWorkerConfig({
-              message: `Worker "${id}" has no code to deploy (an assets-only Worker is not supported).`,
-            });
-          }
+          const built = yield* buildBundle(buildInput(id, news));
 
           const modules: Module[] = [];
           const encoder = yield* Effect.sync(() => new TextEncoder());
-          for (const file of built.bundle.files) {
+          for (const file of built.files) {
             const type = moduleType(file);
             if (type === undefined) {
               return yield* new UnsupportedWorkerConfig({
@@ -337,7 +308,7 @@ export const LiveWorkerProvider = () =>
 
           const wireMetadata: BundleMetadata = bundleMetadataOf({
             metadata,
-            mainModule: built.bundle.files[0].path,
+            mainModule: built.files[0].path,
             project,
             stack,
           });
@@ -406,13 +377,7 @@ export const LiveWorkerProvider = () =>
             appId: deployed.appId,
             team: owner,
             host: liveHost,
-            hash: {
-              assets: built.hash.assets,
-              bundle: built.hash.bundle ?? built.bundle.hash,
-              input: built.hash.input,
-              additionalWorkspaces: built.hash.additionalWorkspaces,
-              metadata: metadataHash,
-            },
+            hash: { bundle: built.hash, metadata: metadataHash },
             durableObjectClasses: metadata.durableObjectClasses,
             crons: metadata.crons,
             secretNames,

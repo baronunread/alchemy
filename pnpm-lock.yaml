@@ -13619,6 +13619,9 @@ importers:
       '@alchemy.run/cloudflare':
         specifier: workspace:*
         version: link:../cloudflare
+      '@alchemy.run/cloudflare-runtime':
+        specifier: workspace:*
+        version: link:../cloudflare-runtime
       '@alchemy.run/sql':
         specifier: workspace:*
         version: link:../sql
@@ -13631,6 +13634,12 @@ importers:
       '@distilled.cloud/sproutboat':
         specifier: workspace:*
         version: link:../../submodules/distilled/packages/sproutboat
+      pathe:
+        specifier: 'catalog:'
+        version: 2.0.3
+      picomatch:
+        specifier: 'catalog:'
+        version: 4.0.7
     devDependencies:
       '@sproutboat/dev':
         specifier: ^0.1.0
@@ -13638,6 +13647,9 @@ importers:
       '@types/bun':
         specifier: 'catalog:'
         version: 1.4.3
+      '@types/picomatch':
+        specifier: 'catalog:'
+        version: 4.0.3
       alchemy:
         specifier: workspace:*
         version: link:../alchemy

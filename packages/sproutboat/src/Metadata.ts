@@ -86,8 +86,9 @@ export const localDatabaseId = (database: string) => `dev:${database}`;
  * Lower Alchemy's bindings and `env` into the `bindings` of a bundle build's
  * metadata. Pure: the same input always gives the same output.
  *
- * Sproutboat gives every app its own KV namespace, D1 database, R2 bucket and
- * queue per binding name, so a storage binding is sent as its name alone.
+ * Sproutboat keeps each app's KV namespace, D1 database, R2 bucket and queues
+ * private to the app, under the binding's name, so a storage binding is sent
+ * as its name alone (the emitter ignores any id a binding pins).
  */
 export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
   const bindings: WireBinding[] = [];

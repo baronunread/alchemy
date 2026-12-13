@@ -40,11 +40,11 @@ export interface Database extends Resource<
  * A D1-compatible SQLite database on Sproutboat Cloud: a database a Worker
  * queries through a binding.
  *
- * A database is a binding, not an account-level store. Sproutboat gives each
- * app its own SQLite file per binding name, so the resource creates nothing
- * on its own: the database exists once a Worker that binds it is deployed,
- * and a Worker never reads another Worker's database. Bind a database from
- * one Worker.
+ * A database is a binding. Sproutboat keeps each app's data private to the
+ * app, as a SQLite file named after the binding, and sharing a store between
+ * apps is not supported yet. So the resource creates nothing on its own: the
+ * database exists once a Worker that binds it is deployed, and a Worker never
+ * reads another Worker's database. Bind a database from one Worker.
  *
  * The capability (`QueryDatabase`) and its client are those of
  * `Cloudflare.D1`.

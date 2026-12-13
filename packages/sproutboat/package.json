@@ -84,14 +84,18 @@
   },
   "dependencies": {
     "@alchemy.run/cloudflare": "workspace:*",
+    "@alchemy.run/cloudflare-runtime": "workspace:*",
     "@alchemy.run/sql": "workspace:*",
     "@cloudflare/workers-types": "catalog:",
     "@distilled.cloud/core": "workspace:*",
-    "@distilled.cloud/sproutboat": "workspace:*"
+    "@distilled.cloud/sproutboat": "workspace:*",
+    "pathe": "catalog:",
+    "picomatch": "catalog:"
   },
   "devDependencies": {
     "@sproutboat/dev": "^0.1.0",
     "@types/bun": "catalog:",
+    "@types/picomatch": "catalog:",
     "alchemy": "workspace:*",
     "effect": "catalog:",
     "typescript": "catalog:"

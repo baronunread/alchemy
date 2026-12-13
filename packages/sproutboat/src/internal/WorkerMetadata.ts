@@ -2,7 +2,7 @@ import type { ResourceBinding } from "alchemy/Resource";
 import { compatibilityDate, toWireBindings } from "../Metadata.ts";
 import type { Worker } from "../Worker.ts";
 import type { QueueConsumer } from "../WorkerBinding.ts";
-import { compatibilityOf } from "./CloudflareBuild.ts";
+import { compatibilityOf } from "./Build.ts";
 import type { BundleMetadata } from "./Deploy.ts";
 
 type WorkerProps = Worker["Props"];

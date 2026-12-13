@@ -1,12 +1,9 @@
-import type { DevContext } from "@alchemy.run/cloudflare/Workers/Source";
-import { dotAlchemyDirectory } from "alchemy/AlchemyContext";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import type * as Bundle from "alchemy/Bundle/Bundle";
 import * as LocalProvider from "alchemy/Local/LocalProvider";
 import { Stack } from "alchemy/Stack";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -16,13 +13,9 @@ import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import { resolveName } from "../internal/AppName.ts";
-import { asBuildProps, compatibilityOf, sourceOf } from "../internal/CloudflareBuild.ts";
-import {
-  bundleMetadataOf,
-  metadataOf,
-  secretNamesOf,
-  withBoundEnv,
-} from "../internal/WorkerMetadata.ts";
+import { buildInputOf } from "../internal/Build.ts";
+import { watchBundle } from "../internal/Bundle.ts";
+import { bundleMetadataOf, metadataOf, secretNamesOf } from "../internal/WorkerMetadata.ts";
 import { moduleType, type WireBinding } from "../Metadata.ts";
 import { unsupportedProps, Worker } from "../Worker.ts";
 import {
@@ -58,7 +51,6 @@ export const LocalWorkerProvider = () =>
     Effect.gen(function* () {
       const dev = yield* SproutboatDevEngine;
       const stack = yield* Stack;
-      const dotAlchemy = yield* dotAlchemyDirectory;
       const path = yield* Path.Path;
 
       const served = new Map<string, Served>();
@@ -224,7 +216,7 @@ export const LocalWorkerProvider = () =>
             output?.workerName === config.name ? (["workerName"] as ["workerName"]) : undefined,
           ),
 
-        start: Effect.fn(function* ({ id, fqn, news, bindings, config, invalidate }) {
+        start: Effect.fn(function* ({ id, fqn, news, config, invalidate }) {
           if (config.refused.length > 0) {
             return yield* new SproutboatLocalDevBuildError({
               worker: config.name,
@@ -236,41 +228,10 @@ export const LocalWorkerProvider = () =>
           // The engine calls `onExit` from outside any fiber; it runs its effects with this one's services.
           const run = Effect.runForkWith(yield* Effect.context<never>());
 
-          const source = yield* sourceOf(props).pipe(
-            Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), fqn)),
-          );
-          const devContext: DevContext = {
-            dotAlchemy,
-            id,
-            fqn,
-            workerName: config.name,
-            compatibility: compatibilityOf(props),
-            entry: props.isExternal
-              ? { kind: "external" }
-              : { kind: "effect", exports: asBuildProps(props).exports ?? {} },
-            stack: { name: stack.name, stage: stack.stage },
-            env: withBoundEnv(props, bindings).env,
-            selfUrl: undefined,
-            extraOptions: props.build,
-            assets: undefined,
-            // Only a source that runs a workerd of its own reads these; a bundle source ignores them.
-            worker: {
-              bindings: [],
-              durableObjectNamespaces: [],
-              hyperdrives: {},
-              queueConsumers: Effect.succeed([]),
-              assets: undefined,
-              options: {},
-            },
-            runtimeContext: Context.empty() as DevContext["runtimeContext"],
-          };
-          const handle = yield* source.dev(devContext);
-          if (handle.mode !== "bundle") {
-            return yield* new SproutboatLocalDevBuildError({
-              worker: config.name,
-              message: `Worker "${id}" is served by its own dev server (a framework source); Sproutboat local dev serves bundles only.`,
-            });
-          }
+          // `fqn` keys the build’s cache; a rebuild on change goes through the watcher, so the stream below is the source of bundles.
+          const bundles = yield* watchBundle(
+            buildInputOf({ id, props, stack: { name: stack.name, stage: stack.stage } }),
+          ).pipe(Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), fqn)));
 
           const firstServe = yield* Deferred.make<
             void,
@@ -338,7 +299,7 @@ export const LocalWorkerProvider = () =>
 
           let started = yield* Clock.currentTimeMillis;
           let first = true;
-          yield* handle.bundles.pipe(
+          yield* bundles.pipe(
             Stream.tap((event) =>
               Effect.gen(function* () {
                 if (event._tag === "Start") {
