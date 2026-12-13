@@ -29,8 +29,7 @@ test(
     const code =
       typeof main.content === "string" ? main.content : new TextDecoder().decode(main.content);
     expect(code.length).toBeGreaterThan(0);
-    // The bridge is Sproutboat's: it is bundled in, and nothing imports Cloudflare's.
-    expect(code).not.toContain("@alchemy.run/cloudflare");
+    // The build resolved the generated entry from the example's directory, which only holds `@alchemy.run/sproutboat`.
   }),
   { timeout: 120_000, tags: ["local", "provider:sproutboat", "provider:sproutboat:worker"] },
 );

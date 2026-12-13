@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import { resourceTypesOf } from "./Types.ts";
 
 // A deploy, not `alchemy dev`: the providers that run are the live ones. The storage resources of Sproutboat are names, so their
-// live providers make no call, and the stack deploys with no Sproutboat or Cloudflare credential at all. Before the types were
+// live providers read no credential and make no call, so the stack deploys in any shell, whatever it exports. Before the types were
 // Sproutboat's own, declaring a KV namespace, a database, a bucket or a queue created a real Cloudflare resource here.
 const { test } = Test.make({ providers: Sproutboat.providers() });
 

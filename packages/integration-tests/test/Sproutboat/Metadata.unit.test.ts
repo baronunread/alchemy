@@ -1,3 +1,4 @@
+import { buildInputOf } from "@alchemy.run/sproutboat/internal/Build";
 import {
   compatibilityDate,
   compatibilityDateOf,
@@ -8,6 +9,7 @@ import {
 } from "@alchemy.run/sproutboat/Metadata";
 import { unsupportedProps } from "@alchemy.run/sproutboat/Worker";
 import { describe, expect, it } from "@alchemy.run/test";
+import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
 const input = (overrides: Partial<Parameters<typeof toWireBindings>[0]> = {}) => ({
@@ -95,6 +97,21 @@ describe("toWireBindings", { tags: ["unit", "provider:sproutboat"] }, () => {
     });
   });
 
+  it("refuses a Durable Object class with legacy storage, and a secret nested in JSON", () => {
+    const result = toWireBindings(
+      input({
+        bindings: [
+          { type: "durable_object_namespace", name: "OLD", className: "Old", storage: "legacy-kv" },
+        ],
+        env: { CONFIG: { token: Redacted.make("shh") } },
+      }),
+    );
+    expect(result.bindings).toEqual([]);
+    expect(result.unsupported).toHaveLength(2);
+    expect(result.unsupported[0]).toContain("legacy-kv");
+    expect(result.unsupported[1]).toContain("CONFIG");
+  });
+
   it("refuses what Sproutboat cannot take, instead of dropping it", () => {
     const result = toWireBindings(
       input({
@@ -176,6 +193,17 @@ describe(
       }
     });
 
+    it("refuses a key that is not a prop of Sproutboat.Worker, without a list that needs upkeep", () => {
+      const refused = unsupportedProps({
+        main: "./worker.ts",
+        futureCloudflareProp: true,
+        script: "export default {}",
+      } as never);
+      expect(refused).toHaveLength(2);
+      expect(refused.some((message) => message.includes("`futureCloudflareProp`"))).toBe(true);
+      expect(refused.some((message) => message.includes("`script`"))).toBe(true);
+    });
+
     it("accepts what Sproutboat.Worker has", () => {
       expect(
         unsupportedProps({
@@ -190,6 +218,39 @@ describe(
     });
   },
 );
+
+describe("buildInputOf", { tags: ["unit", "provider:sproutboat"] }, () => {
+  const stack = { name: "s", stage: "t" };
+  const build = (props: Record<string, unknown>) =>
+    Effect.runPromise(Effect.result(buildInputOf({ id: "Api", props: props as never, stack })));
+
+  it("builds a Worker written without Effect unminified, unless it says otherwise", async () => {
+    const plain = await build({ main: "./w.ts", isExternal: true });
+    expect(plain._tag === "Success" && plain.success.extraOptions?.output?.minify).toBe(false);
+    const explicit = await build({
+      main: "./w.ts",
+      isExternal: true,
+      build: { output: { minify: true } },
+    });
+    expect(explicit._tag === "Success" && explicit.success.extraOptions?.output?.minify).toBe(true);
+    const effect = await build({ main: "./w.ts" });
+    expect(effect._tag === "Success" && effect.success.extraOptions).toBeUndefined();
+  });
+
+  it("builds for the date the upload carries", async () => {
+    const result = await build({ main: "./w.ts", compatibility: { date: "2026-08-31" } });
+    expect(result._tag === "Success" && result.success.compatibility.date).toBe("2026-11-18");
+  });
+
+  it("fails with a typed error instead of throwing", async () => {
+    expect((await build({}))._tag).toBe("Failure");
+    const flag = await build({
+      main: "./w.ts",
+      compatibility: { flags: ["no_handle_cross_request_promise_resolution"] },
+    });
+    expect(flag._tag).toBe("Failure");
+  });
+});
 
 describe("module types", { tags: ["unit", "provider:sproutboat"] }, () => {
   it("maps a Worker bundle's files to the module types the Cloud takes", () => {

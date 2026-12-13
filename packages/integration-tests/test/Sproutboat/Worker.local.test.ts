@@ -208,6 +208,57 @@ local(
 );
 
 local(
+  "a Cloudflare setting cast into a Worker is refused when the Worker is declared, and nothing of the stack is applied",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const exit = yield* stack
+        .deploy(
+          Effect.gen(function* () {
+            yield* Sproutboat.KV.Namespace("NeverCreated");
+            return yield* Sproutboat.Worker("Cast", {
+              main,
+              ...({ observability: { enabled: true }, futureCloudflareProp: 1 } as object),
+            });
+          }),
+        )
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      const message = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "";
+      expect(message).toContain("SproutboatUnsupportedWorkerConfig");
+      expect(message).toContain("observability");
+      expect(message).toContain("futureCloudflareProp");
+
+      yield* stack.destroy();
+    }),
+  { timeout: 120_000, tags },
+);
+
+local(
+  "a service binding is refused on the engine with a message, instead of reaching another Worker",
+  (stack) =>
+    Effect.gen(function* () {
+      yield* stack.destroy();
+
+      const exit = yield* stack
+        .deploy(
+          Sproutboat.Worker("Caller", {
+            main,
+            env: { OTHER: Sproutboat.Worker("Callee", { main }) },
+          }),
+        )
+        .pipe(Effect.exit);
+      expect(Exit.isFailure(exit)).toBe(true);
+      const message = Exit.isFailure(exit) ? Cause.pretty(exit.cause) : "";
+      expect(message).toContain("service bindings are not wired in Sproutboat local dev");
+
+      yield* stack.destroy();
+    }),
+  { timeout: 120_000, tags },
+);
+
+local(
   "a Worker that lists a named entrypoint is refused with a message, not deployed without it",
   (stack) =>
     Effect.gen(function* () {
