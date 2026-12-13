@@ -180,6 +180,8 @@ export class DurableObjectScope extends Context.Service<DurableObjectScope, Dura
  * and WebSocket handlers. An instance is removed from memory after 10
  * seconds without an event, and the inner Effect runs again on the next.
  *
+ * Dropping a class from a Worker does not delete its objects: the upload carries no deletion.
+ *
  * A Worker hosts a class by yielding it, and calls an instance through the
  * namespace that returns.
  *

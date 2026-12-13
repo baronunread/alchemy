@@ -243,7 +243,7 @@ let _devEngineServices: ReturnType<typeof makeDevEngineServices> | undefined;
 
 /**
  * The shared dev engine layer. Like Cloudflare's `localRuntimeServices()` it is a module-memoized layer reference, so the local
- * Worker, D1, Queue and Consumer providers composed with it share one engine per stack build. Under `alchemy dev` it is built
+ * Worker and D1 providers composed with it share one engine per stack build. Under `alchemy dev` it is built
  * in the sidecar (the RPC proxy gates it empty in the user's process).
  */
 export const sproutboatDevServices = () => (_devEngineServices ??= makeDevEngineServices());
