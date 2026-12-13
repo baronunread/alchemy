@@ -180,13 +180,21 @@ live(
           const created = yield* stack.deploy(worker());
           const generation = (yield* Api.getApp({ project: created.workerName })).record_generation;
 
-          // An update that binds a database with migrations fails in the plan, before anything is applied.
+          // An update that binds a database with migrations fails in the plan, before anything is applied. The
+          // database is known to the plan once it is deployed, so it is deployed (a name, no Worker binds it) first.
+          const Db = Sproutboat.D1.Database("Db", {
+            migrations: path.resolve(import.meta.dirname, "fixtures/local-migrations"),
+          });
+          yield* stack.deploy(
+            Effect.gen(function* () {
+              yield* Db;
+              return yield* worker();
+            }),
+          );
           const planned = yield* stack
             .plan(
-              worker({
-                DB: Sproutboat.D1.Database("Db", {
-                  migrations: path.resolve(import.meta.dirname, "fixtures/local-migrations"),
-                }),
+              Effect.gen(function* () {
+                return yield* worker({ DB: Db });
               }),
             )
             .pipe(Effect.exit);
@@ -201,31 +209,27 @@ live(
           const row = yield* state.get(address);
           if (!row || isActionState(row)) return yield* Effect.die(new Error("no state row"));
           const original = row;
-          yield* state.set({
-            ...address,
-            value: { ...row, attr: { ...row.attr, teamId: "team_of_somebody_else" } } as never,
-          });
-          const switched = yield* stack.deploy(worker()).pipe(Effect.exit);
-          expect(switched._tag).toEqual("Failure");
-          expect(Cause.pretty((switched as Exit.Failure<unknown, unknown>).cause)).toMatch(
-            /WrongTeam|unowned|adopt/i,
-          );
-          expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
-            generation,
-          );
+          const tamper = (attr: Record<string, unknown>) =>
+            state.set({ ...address, value: { ...row, attr: { ...row.attr, ...attr } } as never });
+          yield* Effect.gen(function* () {
+            yield* tamper({ teamId: "team_of_somebody_else" });
+            // A deploy that changes something reaches the provider (an unchanged one is a noop and touches nothing).
+            const switched = yield* stack.deploy(worker({ GREETING: "changed" })).pipe(Effect.exit);
+            expect(switched._tag).toEqual("Failure");
+            expect(Cause.pretty((switched as Exit.Failure<unknown, unknown>).cause)).toMatch(
+              /WrongTeam|unowned|adopt/i,
+            );
+            expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
+              generation,
+            );
 
-          // The record says the app has another id: a destroy leaves the app that is there.
-          yield* state.set({
-            ...address,
-            value: { ...row, attr: { ...row.attr, workerId: "app_that_was_deleted" } } as never,
-          });
-          yield* stack.destroy().pipe(Effect.exit);
-          expect((yield* Api.getApp({ project: created.workerName })).app_id).toEqual(
-            created.workerId,
-          );
-
-          // Put the record back: the app is destroyed by the `finally` path.
-          yield* state.set({ ...address, value: original });
+            // The record says the app has another id: a destroy leaves the app that is there.
+            yield* tamper({ workerId: "app_that_was_deleted" });
+            yield* stack.destroy().pipe(Effect.exit);
+            expect((yield* Api.getApp({ project: created.workerName })).app_id).toEqual(
+              created.workerId,
+            );
+          }).pipe(Effect.ensuring(state.set({ ...address, value: original }).pipe(Effect.orDie)));
         }),
       );
       expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
