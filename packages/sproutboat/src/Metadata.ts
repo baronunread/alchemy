@@ -1,5 +1,5 @@
-import type { WorkerBinding } from "@alchemy.run/cloudflare/Workers/WorkerBinding";
 import * as Redacted from "effect/Redacted";
+import type { WorkerBinding } from "./WorkerBinding.ts";
 
 /**
  * Sproutboat Cloud takes the metadata of a Cloudflare script upload with a
@@ -57,18 +57,6 @@ const secretText = (value: unknown): string | undefined => {
   return undefined;
 };
 
-/**
- * Sproutboat gives every app its own private KV namespace, D1 database and R2
- * bucket per binding name and ignores the Cloudflare account-level id a
- * binding pins, so those ids are not sent.
- */
-const CLOUDFLARE_ACCOUNT_IDS: Record<string, readonly string[]> = {
-  kv_namespace: ["namespace_id"],
-  d1: ["database_id", "id"],
-  durable_object_namespace: ["namespace_id"],
-  r2_bucket: ["bucket_name", "jurisdiction"],
-};
-
 export interface WireBindingInput {
   /** `b.data.bindings` of every binding on the Worker, as Alchemy collected them. */
   readonly bindings: readonly WorkerBinding[];
@@ -76,12 +64,9 @@ export interface WireBindingInput {
   readonly env: Record<string, unknown> | undefined;
   /** The app name. A service binding to the app itself is not supported. */
   readonly project: string;
-  /** `https://<project>.<team>.sproutboat.app`, for `Worker.URL` bindings. */
-  readonly selfUrl: string | undefined;
   /**
-   * Lower for the local dev engine instead of the Cloud. Storage is then served from the id a binding pins (`dev:<uuid>`, minted by
-   * the local providers), so those ids are kept, and what the engine does not run (service bindings, `Alchemy.remote()` resources)
-   * is refused with a message rather than sent somewhere else.
+   * Lower for the local dev engine instead of the Cloud. A D1 database with migrations is pinned to a file the provider
+   * migrates, and what the engine does not run (service bindings) is refused with a message rather than sent somewhere else.
    */
   readonly local?: boolean;
 }
@@ -94,51 +79,49 @@ export interface WireBindingResult {
   readonly durableObjectClasses: string[];
 }
 
+/** The engine's name for the file of a D1 database whose migrations the provider applies. */
+export const localDatabaseId = (database: string) => `dev:${database}`;
+
 /**
  * Lower Alchemy's bindings and `env` into the `bindings` of a bundle build's
  * metadata. Pure: the same input always gives the same output.
+ *
+ * Sproutboat gives every app its own KV namespace, D1 database, R2 bucket and
+ * queue per binding name, so a storage binding is sent as its name alone.
  */
 export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
   const bindings: WireBinding[] = [];
   const unsupported: string[] = [];
   const durableObjectClasses: string[] = [];
+  const target = input.local ? "local dev" : "Cloud";
 
   for (const binding of input.bindings) {
     const type = (binding as { type: string }).type;
-    if (type === "r2_s3_credentials") continue; // dev-only sentinel
-    if (type === "self_url") {
-      if (input.selfUrl === undefined) {
-        unsupported.push(`${binding.name}: the Worker's own URL is not known yet`);
-      } else {
-        bindings.push({ type: "plain_text", name: binding.name, text: input.selfUrl });
-      }
-      continue;
-    }
-    if (type === "self_service") {
-      unsupported.push(
-        `${binding.name}: a service binding to the Worker itself (Worker.Self) is not supported; Sproutboat Cloud refuses a service binding to its own app`,
-      );
-      continue;
-    }
     if (!SUPPORTED_BINDING_TYPES.has(type)) {
       unsupported.push(
-        `${binding.name}: binding type \`${type}\` is not offered by Sproutboat ${input.local ? "local dev" : "Cloud"}`,
+        `${binding.name}: binding type \`${type}\` is not offered by Sproutboat ${target}`,
       );
       continue;
     }
-    if (input.local && type === "service") {
-      unsupported.push(
-        `${binding.name}: service bindings are not wired in Sproutboat local dev yet (the engine runs one Worker per binding set)`,
-      );
-      continue;
-    }
-    // `Gateway.from(Api)` and `bindWorker(target, { entrypoint })` bind a named entrypoint, optionally with props.
-    // Sproutboat Cloud has no named entrypoints, so the call would reach the default export instead.
     if (type === "service") {
-      const service = binding as { entrypoint?: unknown; props?: unknown };
+      const service = binding as WorkerBinding.Service;
+      if (input.local) {
+        unsupported.push(
+          `${service.name}: service bindings are not wired in Sproutboat local dev yet (the engine runs one Worker per binding set)`,
+        );
+        continue;
+      }
+      // `bindWorker(target, { entrypoint })` binds a named entrypoint, optionally with props. Sproutboat Cloud has no named
+      // entrypoints, so the call would reach the default export instead.
       if (service.entrypoint !== undefined || service.props !== undefined) {
         unsupported.push(
-          `${binding.name}: a service binding to a named entrypoint or with props is not supported; Sproutboat Cloud serves a Worker's default export only`,
+          `${service.name}: a service binding to a named entrypoint or with props is not supported; Sproutboat Cloud serves a Worker's default export only`,
+        );
+        continue;
+      }
+      if (service.service === input.project) {
+        unsupported.push(
+          `${service.name}: a service binding to the Worker itself is not supported; Sproutboat Cloud refuses a service binding to its own app`,
         );
         continue;
       }
@@ -157,40 +140,30 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
       if (typeof className === "string" && !durableObjectClasses.includes(className)) {
         durableObjectClasses.push(className);
       }
-      // A rename or a transfer keeps a class's data on Cloudflare. Here it would
-      // become a new, empty class, so it is refused instead of dropped.
-      for (const key of ["transferred_from", "renamed_from"]) {
-        if (wire[key] !== undefined) {
-          unsupported.push(
-            `${binding.name}: \`${key}\` on a Durable Object class is not supported; Sproutboat Cloud has no class rename or transfer`,
-          );
-        }
-      }
       // Alchemy-only storage hints: never sent.
-      for (const key of ["transferred_from", "renamed_from", "storage", "host_namespace"]) {
-        delete wire[key];
-      }
+      delete wire.storage;
       delete wire.script_name;
     }
-    if (input.local) {
-      const remote = localBindingProblem(type, wire);
-      if (remote !== undefined) {
-        unsupported.push(`${binding.name}: ${remote}`);
-        continue;
+    if (type === "d1") {
+      const migrations = wire.migrations;
+      const database = wire.database;
+      delete wire.migrations;
+      delete wire.database;
+      if (migrations !== undefined) {
+        if (input.local && typeof database === "string") {
+          // The provider migrates this file before the Worker reads it.
+          wire.id = localDatabaseId(database);
+        } else if (!input.local) {
+          unsupported.push(
+            `${binding.name}: D1 \`migrations\` are not applied by Sproutboat Cloud yet; they run in \`alchemy dev\` only. Create the tables from the Worker (\`db.exec\`), or remove \`migrations\` from the database`,
+          );
+          continue;
+        }
       }
-      // The engine names a D1 database by `id`, as the Cloudflare upload does; Alchemy carries it as `database_id`.
-      if (type === "d1" && wire.database_id !== undefined) {
-        wire.id = wire.database_id;
-        delete wire.database_id;
-      }
-      // A Durable Object's storage is the engine's, keyed by class: Alchemy's namespace id means nothing to it.
-      if (type === "durable_object_namespace") delete wire.namespace_id;
-    } else {
-      for (const key of CLOUDFLARE_ACCOUNT_IDS[type] ?? []) delete wire[key];
     }
     if (type === "queue") {
-      delete wire.queue_id;
-      delete wire.shim;
+      wire.queue_name = wire.queue;
+      delete wire.queue;
     }
     bindings.push(wire);
   }
@@ -211,27 +184,6 @@ export const toWireBindings = (input: WireBindingInput): WireBindingResult => {
   }
 
   return { bindings, unsupported, durableObjectClasses };
-};
-
-const LOCAL_ID = /^dev:/;
-
-/**
- * Why a binding cannot run in local dev, or `undefined` when it can. The local providers mint `dev:` ids; a real id means the
- * resource was piped through `Alchemy.remote()`, which the engine cannot reach.
- */
-const localBindingProblem = (type: string, wire: WireBinding): string | undefined => {
-  const pinned =
-    type === "kv_namespace"
-      ? wire.namespace_id
-      : type === "d1"
-        ? wire.database_id
-        : type === "queue"
-          ? wire.queue_id
-          : undefined;
-  if (typeof pinned === "string" && !LOCAL_ID.test(pinned)) {
-    return `a real \`${type}\` (\`Alchemy.remote()\`) cannot be reached from Sproutboat local dev; the engine serves local storage only`;
-  }
-  return undefined;
 };
 
 export interface BundleFileInput {

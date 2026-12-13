@@ -1,8 +1,8 @@
-import { getCompatibility } from "@alchemy.run/cloudflare/Workers/Compatibility";
-import type { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
-import { getCronBindings } from "@alchemy.run/cloudflare/Workers/WorkerAsyncBindings";
 import type { ResourceBinding } from "alchemy/Resource";
 import { compatibilityDate, toWireBindings } from "../Metadata.ts";
+import type { Worker } from "../Worker.ts";
+import type { QueueConsumer } from "../WorkerBinding.ts";
+import { compatibilityOf } from "./CloudflareBuild.ts";
 import type { BundleMetadata } from "./Deploy.ts";
 
 type WorkerProps = Worker["Props"];
@@ -15,13 +15,33 @@ export const withBoundEnv = (props: WorkerProps, bindings: WorkerBindings): Work
     if ((binding as { action?: string }).action === "delete") continue;
     if (binding.data?.env) Object.assign(bound, binding.data.env);
   }
-  return Object.keys(bound).length === 0 ? props : { ...props, env: { ...props.env, ...bound } };
+  return Object.keys(bound).length === 0
+    ? props
+    : { ...props, env: { ...props.env, ...bound } as WorkerProps["env"] };
 };
 
 export const cronsOf = (props: WorkerProps, bindings: WorkerBindings): string[] =>
-  Array.from(new Set([...getCronBindings(bindings), ...(props.crons ?? [])])).sort((a, b) =>
-    a.localeCompare(b),
-  );
+  Array.from(
+    new Set([...bindings.flatMap((b) => b.data?.crons ?? []), ...(props.crons ?? [])]),
+  ).sort((a, b) => a.localeCompare(b));
+
+/** The queues this Worker consumes, in the shape of the upload's `queue_consumers`. */
+export const queueConsumersOf = (bindings: WorkerBindings): Array<Record<string, unknown>> =>
+  bindings
+    .flatMap((b) => b.data?.queueConsumers ?? [])
+    .map((consumer: QueueConsumer) => ({
+      queue: consumer.queue,
+      ...(consumer.maxBatchSize !== undefined ? { max_batch_size: consumer.maxBatchSize } : {}),
+      ...(consumer.maxBatchTimeout !== undefined
+        ? { max_batch_timeout: consumer.maxBatchTimeout }
+        : {}),
+      ...(consumer.maxRetries !== undefined ? { max_retries: consumer.maxRetries } : {}),
+      ...(consumer.retryDelay !== undefined ? { retry_delay: consumer.retryDelay } : {}),
+      ...(consumer.deadLetterQueue !== undefined
+        ? { dead_letter_queue: consumer.deadLetterQueue }
+        : {}),
+    }))
+    .sort((a, b) => String(a.queue).localeCompare(String(b.queue)));
 
 export const secretNamesOf = (bindings: { type: string; name: string }[]) =>
   bindings
@@ -40,16 +60,14 @@ export const metadataOf = (params: {
   readonly props: WorkerProps;
   readonly bindings: WorkerBindings;
   readonly project: string;
-  readonly selfUrl: string | undefined;
   readonly local?: boolean;
 }) => {
   const props = withBoundEnv(params.props, params.bindings);
-  const compatibility = getCompatibility(params.props);
+  const compatibility = compatibilityOf(params.props);
   const wire = toWireBindings({
     bindings: params.bindings.flatMap((b) => b.data?.bindings ?? []),
     env: props.env,
     project: params.project,
-    selfUrl: params.selfUrl,
     local: params.local,
   });
   return {
@@ -58,6 +76,7 @@ export const metadataOf = (params: {
     unsupported: wire.unsupported,
     durableObjectClasses: wire.durableObjectClasses,
     crons: cronsOf(params.props, params.bindings),
+    queueConsumers: queueConsumersOf(params.bindings),
   };
 };
 
@@ -93,4 +112,7 @@ export const bundleMetadataOf = (params: {
       }
     : {}),
   ...(params.metadata.crons.length > 0 ? { triggers: { crons: params.metadata.crons } } : {}),
+  ...(params.metadata.queueConsumers.length > 0
+    ? { queue_consumers: params.metadata.queueConsumers }
+    : {}),
 });

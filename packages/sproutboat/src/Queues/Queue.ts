@@ -1,0 +1,65 @@
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import * as Effect from "effect/Effect";
+import { resolveName } from "../internal/Named.ts";
+import type { Providers } from "../Providers.ts";
+
+export interface QueueProps {}
+
+export interface Queue extends Resource<
+  "Sproutboat.Queues.Queue",
+  QueueProps,
+  {
+    /** The queue's name, from the stack, stage and logical id. */
+    queueName: string;
+  },
+  never,
+  Providers
+> {}
+
+/**
+ * A queue on Sproutboat Cloud: Workers send messages to it, and the Worker
+ * that consumes it receives them in batches.
+ *
+ * A queue is a binding, not an account-level resource. Sproutboat gives each
+ * app its own queue per binding name, so the resource creates nothing on its
+ * own, and the Worker that sends to a queue is the Worker that consumes it.
+ * Consume it where you bind it, with `consumeQueueMessages` in an Effect
+ * Worker or the `consumes` prop of a Worker written without Effect.
+ *
+ * ### Creating a queue
+ * **Example:** A queue of jobs
+ * ```typescript
+ * export const Jobs = Sproutboat.Queues.Queue("Jobs");
+ * ```
+ *
+ * ### Sending messages
+ * **Example:** From a Worker
+ * ```typescript
+ * const jobs = yield* Sproutboat.Queues.WriteQueue(Jobs);
+ * yield* jobs.send({ kind: "resize", key: "photo.png" });
+ * ```
+ *
+ * ### Consuming messages
+ * **Example:** In the same Worker
+ * ```typescript
+ * yield* Sproutboat.Queues.consumeQueueMessages<Job>(Jobs, { batchSize: 10 }, (messages) =>
+ *   messages.pipe(Stream.runForEach((message) => handle(message.body))),
+ * );
+ * ```
+ *
+ * @resource
+ * @product Queues
+ * @category Messaging
+ */
+export const Queue = Resource<Queue>("Sproutboat.Queues.Queue");
+
+export const QueueProvider = () =>
+  Provider.succeed(Queue, {
+    stables: ["queueName"],
+    reconcile: ({ id, output }) =>
+      resolveName({ id, given: undefined, current: output?.queueName }).pipe(
+        Effect.map((queueName) => ({ queueName })),
+      ),
+    delete: () => Effect.void,
+  });

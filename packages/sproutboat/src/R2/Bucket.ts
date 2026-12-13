@@ -1,0 +1,70 @@
+import * as Provider from "alchemy/Provider";
+import { Resource } from "alchemy/Resource";
+import * as Effect from "effect/Effect";
+import { resolveName } from "../internal/Named.ts";
+import type { Providers } from "../Providers.ts";
+
+export interface BucketProps {}
+
+export interface Bucket extends Resource<
+  "Sproutboat.R2.Bucket",
+  BucketProps,
+  {
+    /** The bucket's name, from the stack, stage and logical id. */
+    bucketName: string;
+  },
+  never,
+  Providers
+> {}
+
+/**
+ * An R2 bucket on Sproutboat Cloud: an object store a Worker reaches through
+ * a binding.
+ *
+ * A bucket is a binding, not an account-level store. Sproutboat gives each
+ * app its own bucket per binding name, so the resource creates nothing on its
+ * own: the bucket exists once a Worker that binds it is deployed, and a
+ * Worker never reads another Worker's bucket. Bind a bucket from one Worker.
+ *
+ * The capability names (`ReadWriteBucket`, `ReadBucket`, `WriteBucket`) and
+ * the client are those of `Cloudflare.R2`.
+ *
+ * ### Creating a bucket
+ * **Example:** A bucket for uploads
+ * ```typescript
+ * export const Uploads = Sproutboat.R2.Bucket("Uploads");
+ * ```
+ *
+ * ### Reading and writing
+ * **Example:** Binding it in a Worker
+ * ```typescript
+ * export default class Api extends Sproutboat.Worker<Api>()(
+ *   "Api",
+ *   { main: import.meta.url },
+ *   Effect.gen(function* () {
+ *     const bucket = yield* Sproutboat.R2.ReadWriteBucket(Uploads);
+ *     return {
+ *       fetch: Effect.gen(function* () {
+ *         yield* bucket.put("hello.txt", "Hello, world!");
+ *         return HttpServerResponse.text("stored");
+ *       }),
+ *     };
+ *   }).pipe(Effect.provide(Sproutboat.R2.ReadWriteBucketBinding)),
+ * ) {}
+ * ```
+ *
+ * @resource
+ * @product R2
+ * @category Storage & Databases
+ */
+export const Bucket = Resource<Bucket>("Sproutboat.R2.Bucket");
+
+export const BucketProvider = () =>
+  Provider.succeed(Bucket, {
+    stables: ["bucketName"],
+    reconcile: ({ id, output }) =>
+      resolveName({ id, given: undefined, current: output?.bucketName }).pipe(
+        Effect.map((bucketName) => ({ bucketName })),
+      ),
+    delete: () => Effect.void,
+  });

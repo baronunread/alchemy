@@ -28,6 +28,10 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./D1": "./src/D1/index.ts",
+    "./KV": "./src/KV/index.ts",
+    "./Queues": "./src/Queues/index.ts",
+    "./R2": "./src/R2/index.ts",
     "./*": "./src/*.ts",
     "./package.json": "./package.json"
   },
@@ -38,6 +42,30 @@
         "bun": "./src/index.ts",
         "worker": "./src/index.ts",
         "default": "./lib/index.js"
+      },
+      "./D1": {
+        "types": "./lib/D1/index.d.ts",
+        "bun": "./src/D1/index.ts",
+        "worker": "./src/D1/index.ts",
+        "default": "./lib/D1/index.js"
+      },
+      "./KV": {
+        "types": "./lib/KV/index.d.ts",
+        "bun": "./src/KV/index.ts",
+        "worker": "./src/KV/index.ts",
+        "default": "./lib/KV/index.js"
+      },
+      "./Queues": {
+        "types": "./lib/Queues/index.d.ts",
+        "bun": "./src/Queues/index.ts",
+        "worker": "./src/Queues/index.ts",
+        "default": "./lib/Queues/index.js"
+      },
+      "./R2": {
+        "types": "./lib/R2/index.d.ts",
+        "bun": "./src/R2/index.ts",
+        "worker": "./src/R2/index.ts",
+        "default": "./lib/R2/index.js"
       },
       "./internal/*": null,
       "./*": {
@@ -57,6 +85,7 @@
   "dependencies": {
     "@alchemy.run/cloudflare": "workspace:*",
     "@alchemy.run/sql": "workspace:*",
+    "@cloudflare/workers-types": "catalog:",
     "@distilled.cloud/core": "workspace:*",
     "@distilled.cloud/sproutboat": "workspace:*"
   },

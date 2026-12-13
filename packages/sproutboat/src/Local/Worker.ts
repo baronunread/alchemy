@@ -1,7 +1,4 @@
-import { getCompatibility } from "@alchemy.run/cloudflare/Workers/Compatibility";
-import { resolveSource, type DevContext } from "@alchemy.run/cloudflare/Workers/Source";
-import { Worker } from "@alchemy.run/cloudflare/Workers/Worker";
-import { createWorkerName } from "@alchemy.run/cloudflare/Workers/WorkerName";
+import type { DevContext } from "@alchemy.run/cloudflare/Workers/Source";
 import { dotAlchemyDirectory } from "alchemy/AlchemyContext";
 import { Artifacts, createArtifactStore, makeScopedArtifacts } from "alchemy/Artifacts";
 import type * as Bundle from "alchemy/Bundle/Bundle";
@@ -14,12 +11,12 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
-import * as MutableHashMap from "effect/MutableHashMap";
-import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
+import { resolveName } from "../internal/AppName.ts";
+import { asBuildProps, compatibilityOf, sourceOf } from "../internal/CloudflareBuild.ts";
 import {
   bundleMetadataOf,
   metadataOf,
@@ -27,7 +24,7 @@ import {
   withBoundEnv,
 } from "../internal/WorkerMetadata.ts";
 import { moduleType, type WireBinding } from "../Metadata.ts";
-import { unsupportedProps } from "../Worker.ts";
+import { unsupportedProps, Worker } from "../Worker.ts";
 import {
   SproutboatDevEngine,
   SproutboatLocalDevBuildError,
@@ -36,7 +33,6 @@ import {
   type DevModule,
   type DevWorkerHandle,
 } from "./Engine.ts";
-import { SproutboatLocalState } from "./State.ts";
 import { LOCAL_PROVIDERS_URL } from "./Url.ts";
 
 /** What the Worker provider keeps about a Worker it serves, outside the instance scope (a restart updates it, a delete stops it). */
@@ -50,7 +46,7 @@ interface Served {
 const DEV_VARS = ".dev.vars";
 
 /**
- * The local `Cloudflare.Worker` under `alchemy dev` on Sproutboat's engine instead of workerd: Alchemy builds and watches the
+ * The local `Sproutboat.Worker` under `alchemy dev` on Sproutboat's engine instead of workerd: Alchemy builds and watches the
  * Worker with the same source builder the Cloud provider uses, and each bundle is served by `@sproutboat/dev` in this process
  * (the same emitter, Porffor compiler and runtime the Cloud runs; compiled for this machine at `-O0`). A save rebuilds and swaps
  * make-before-break behind the same URL; a build that fails keeps the last good one serving.
@@ -61,7 +57,6 @@ export const LocalWorkerProvider = () =>
     LOCAL_PROVIDERS_URL,
     Effect.gen(function* () {
       const dev = yield* SproutboatDevEngine;
-      const state = yield* SproutboatLocalState;
       const stack = yield* Stack;
       const dotAlchemy = yield* dotAlchemyDirectory;
       const path = yield* Path.Path;
@@ -74,25 +69,16 @@ export const LocalWorkerProvider = () =>
         bindings,
       }: LocalProvider.LocalProviderInput<Worker>) {
         const props = news as Worker["Props"];
-        const name = yield* createWorkerName(id, props.name);
-        const metadata = metadataOf({
-          props,
-          bindings,
-          project: name,
-          selfUrl: undefined,
-          local: true,
-        });
+        const name = yield* resolveName(id, props.name);
+        const metadata = metadataOf({ props, bindings, project: name, local: true });
         return {
           id,
           name,
-          // Restart-relevant, plain data. The code arrives through the bundle stream and queue consumers through the restart
-          // hook, so neither is part of it.
+          // Restart-relevant, plain data. The code arrives through the bundle stream, so it is not part of it.
           metadata,
           refused: [...unsupportedProps(props), ...metadata.unsupported],
-          external: props.dev?.mode === "external",
-          externalUrl: props.dev?.mode === "external" ? props.dev.url : undefined,
-          host: props.dev?.mode === "external" ? undefined : (props.dev?.host ?? "localhost"),
-          port: props.dev?.mode === "external" ? undefined : (props.dev?.port ?? 0),
+          host: props.dev?.host ?? "localhost",
+          port: props.dev?.port ?? 0,
         };
       });
 
@@ -114,34 +100,6 @@ export const LocalWorkerProvider = () =>
         }
         return Effect.succeed(modules);
       };
-
-      /** The queue consumers registered for this Worker's script now, as the metadata of the upload carries them. */
-      const consumersOf = (name: string) =>
-        Effect.sync(() => {
-          const out: Array<Record<string, unknown>> = [];
-          for (const consumer of MutableHashMap.values(state.queueConsumers)) {
-            if (consumer.scriptName !== name) continue;
-            const queue = MutableHashMap.get(state.queues, consumer.queueId).pipe(
-              Option.getOrUndefined,
-            );
-            if (queue === undefined) continue;
-            const settings = consumer.settings;
-            out.push({
-              queue: queue.queueName,
-              ...(settings?.batchSize !== undefined ? { max_batch_size: settings.batchSize } : {}),
-              // Cloudflare's API speaks milliseconds here, the upload speaks seconds.
-              ...(settings?.maxWaitTimeMs !== undefined
-                ? { max_batch_timeout: settings.maxWaitTimeMs / 1000 }
-                : {}),
-              ...(settings?.maxRetries !== undefined ? { max_retries: settings.maxRetries } : {}),
-              ...(settings?.retryDelay !== undefined ? { retry_delay: settings.retryDelay } : {}),
-              ...(consumer.deadLetterQueue !== undefined
-                ? { dead_letter_queue: consumer.deadLetterQueue }
-                : {}),
-            });
-          }
-          return out;
-        });
 
       /**
        * Secrets for this Worker: the `Redacted` values of its `env`, then `.dev.vars` over them (Wrangler's rule: the file wins,
@@ -180,7 +138,7 @@ export const LocalWorkerProvider = () =>
         return { ...fromEnv, ...vars.values };
       });
 
-      /** The upload's metadata for a Worker, with `.dev.vars` names applied and consumers read now. */
+      /** The upload's metadata for a Worker, with `.dev.vars` names applied. */
       const metadataFor = Effect.fn(function* (
         config: {
           name: string;
@@ -222,13 +180,10 @@ export const LocalWorkerProvider = () =>
               `${name} in .dev.vars is also a ${taken.get(name)} binding of ${config.name}; it is not set`,
             );
         }
-        const queueConsumers = yield* consumersOf(config.name);
         return {
-          consumersKey: JSON.stringify(queueConsumers),
           metadata: {
             ...base,
             bindings: bindings.filter((binding) => binding.type !== "secret_text"),
-            ...(queueConsumers.length > 0 ? { queue_consumers: queueConsumers } : {}),
           },
           secrets: Object.fromEntries(names.map((name) => [name, secrets[name]!])),
         };
@@ -241,17 +196,12 @@ export const LocalWorkerProvider = () =>
         ({
           workerId: `dev:${config.name}`,
           workerName: config.name,
-          namespace: undefined,
-          logpush: undefined,
           url,
           urls: url === undefined ? [] : [url],
-          domain: undefined,
-          tags: [],
           durableObjectNamespaces: Object.fromEntries(
             config.metadata.durableObjectClasses.map((name) => [name, name]),
           ),
-          accountId: "dev",
-          routes: [],
+          teamId: "dev",
           crons: config.metadata.crons,
           secretNames: secretNamesOf(config.metadata.bindings),
         }) satisfies Worker["Attributes"];
@@ -275,9 +225,6 @@ export const LocalWorkerProvider = () =>
           ),
 
         start: Effect.fn(function* ({ id, fqn, news, bindings, config, invalidate }) {
-          if (config.external) {
-            return { ...attributesOf(config, config.externalUrl) };
-          }
           if (config.refused.length > 0) {
             return yield* new SproutboatLocalDevBuildError({
               worker: config.name,
@@ -289,7 +236,7 @@ export const LocalWorkerProvider = () =>
           // The engine calls `onExit` from outside any fiber; it runs its effects with this one's services.
           const run = Effect.runForkWith(yield* Effect.context<never>());
 
-          const source = yield* resolveSource(props).pipe(
+          const source = yield* sourceOf(props).pipe(
             Effect.provideService(Artifacts, makeScopedArtifacts(createArtifactStore(), fqn)),
           );
           const devContext: DevContext = {
@@ -297,15 +244,15 @@ export const LocalWorkerProvider = () =>
             id,
             fqn,
             workerName: config.name,
-            compatibility: getCompatibility(props),
+            compatibility: compatibilityOf(props),
             entry: props.isExternal
               ? { kind: "external" }
-              : { kind: "effect", exports: props.exports ?? {} },
+              : { kind: "effect", exports: asBuildProps(props).exports ?? {} },
             stack: { name: stack.name, stage: stack.stage },
             env: withBoundEnv(props, bindings).env,
             selfUrl: undefined,
             extraOptions: props.build,
-            assets: props.assets,
+            assets: undefined,
             // Only a source that runs a workerd of its own reads these; a bundle source ignores them.
             worker: {
               bindings: [],
@@ -330,8 +277,6 @@ export const LocalWorkerProvider = () =>
             SproutboatLocalDevUnavailable | SproutboatLocalDevBuildError
           >();
           let latest: { bundle: Bundle.BundleOutput; secrets: Record<string, string> } | undefined;
-          // The consumers the Worker was last built with: a rebuild for consumers is skipped when nothing changed.
-          let consumersApplied = "";
 
           /** Build the upload for `bundle` and serve it: the first time start the Worker, afterwards swap behind the same URL. */
           const serveBundle = Effect.fn(function* (bundle: Bundle.BundleOutput) {
@@ -347,7 +292,6 @@ export const LocalWorkerProvider = () =>
             mainModule: string,
           ) {
             const built = yield* metadataFor(config, mainModule, secrets);
-            consumersApplied = built.consumersKey;
             const existing = served.get(fqn);
             if (existing === undefined) {
               const worker = yield* Effect.tryPromise({
@@ -392,30 +336,6 @@ export const LocalWorkerProvider = () =>
             return { url: existing.worker.url, editToReadyMs };
           });
 
-          // A consumer registers as a sibling of this Worker (after it, normally); the engine bakes consumers into the build, so
-          // it rebuilds with the consumers known now, from the bundle already served.
-          const restart: Effect.Effect<void> = Effect.suspend(() => {
-            const current = served.get(fqn);
-            if (current === undefined || latest === undefined) return Effect.void;
-            const now = latest;
-            return consumersOf(config.name).pipe(
-              Effect.flatMap((consumers) =>
-                JSON.stringify(consumers) === consumersApplied ? Effect.void : reload(current, now),
-              ),
-            );
-          });
-          const reload = (current: Served, now: NonNullable<typeof latest>) =>
-            apply(current.modules, now.secrets, now.bundle.files[0].path).pipe(
-              Effect.flatMap(({ editToReadyMs }) =>
-                Effect.log(
-                  `Reloaded ${config.name} with its queue consumers${editToReadyMs === undefined ? "" : ` in ${editToReadyMs} ms`}`,
-                ),
-              ),
-              Effect.catchCause((cause) =>
-                Effect.logError(`Failed to reload ${config.name}`, Cause.squash(cause)),
-              ),
-            );
-
           let started = yield* Clock.currentTimeMillis;
           let first = true;
           yield* handle.bundles.pipe(
@@ -447,11 +367,8 @@ export const LocalWorkerProvider = () =>
                           : `${config.name} reloaded in ${(elapsed / 1000).toFixed(1)} s (the old build served meanwhile)`,
                       );
                       if (first) {
-                        // Registered once there is a Worker to rebuild; consumers that landed while it compiled are caught next.
-                        MutableHashMap.set(state.workerRestarts, config.name, restart);
                         first = false;
                         yield* Deferred.succeed(firstServe, undefined);
-                        yield* restart;
                       }
                     } else {
                       const error = Cause.squash(exit.cause);
@@ -515,7 +432,6 @@ export const LocalWorkerProvider = () =>
         stop: Effect.fn(function* ({ fqn }) {
           const current = served.get(fqn);
           if (current === undefined) return;
-          MutableHashMap.remove(state.workerRestarts, current.name);
           served.delete(fqn);
           yield* Effect.promise(() => current.worker.stop());
         }),

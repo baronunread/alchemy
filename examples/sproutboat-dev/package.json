@@ -14,7 +14,6 @@
     "smoke": "bash test/smoke.sh"
   },
   "dependencies": {
-    "@alchemy.run/cloudflare": "workspace:*",
     "@alchemy.run/sproutboat": "workspace:*",
     "@cloudflare/workers-types": "catalog:",
     "alchemy": "workspace:*",

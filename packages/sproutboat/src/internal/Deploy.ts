@@ -25,6 +25,7 @@ export interface BundleMetadata {
   readonly bindings: WireBinding[];
   readonly migrations?: { new_tag: string; new_sqlite_classes: string[] };
   readonly triggers?: { crons: string[] };
+  readonly queue_consumers?: Array<Record<string, unknown>>;
 }
 
 export interface DeployInput {
