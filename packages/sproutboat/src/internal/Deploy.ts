@@ -55,12 +55,10 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal,
  * or `undefined` for any other body.
  *
- * This reads a status error's body because the SDK has no typed errors for the
- * quota refusals yet. The Typed Error Doctrine's fix is a distilled patch
- * (`patches/createBuild.json`: `QuotaBuildsExceeded` for the 429
- * `reason: quota-builds`, `QuotaAppsExceeded` for the 403 `quota-apps`), which
- * needs an upstream distilled release before this package can pin it. Until
- * then the check stays here, and the provider errors it raises are typed.
+ * The 403 `quota-apps` is the SDK's own `QuotaApps`, but the spec types the 429
+ * `quota-builds` in prose only, so that refusal reaches this package as a
+ * `TooManyRequests` and its body is read here. The numbers of both refusals
+ * come from the body.
  */
 const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
@@ -189,18 +187,16 @@ const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) 
               }),
             );
       },
-      Forbidden: (e) => {
+      QuotaApps: (e) => {
         const quota = quotaOf(e.body);
-        return quota?.reason === "quota-apps"
-          ? Effect.fail(
-              new AppQuotaExceeded({
-                project: request.project,
-                limit: quota.limit,
-                used: quota.used,
-                message: quota.message ?? e.message,
-              }),
-            )
-          : Effect.fail(e);
+        return Effect.fail(
+          new AppQuotaExceeded({
+            project: request.project,
+            limit: quota?.limit,
+            used: quota?.used,
+            message: quota?.message ?? e.message,
+          }),
+        );
       },
     }),
     // The call reads its retry policy from the fiber that runs it, so the
