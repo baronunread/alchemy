@@ -55,10 +55,9 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal,
  * or `undefined` for any other body.
  *
- * The 403 `quota-apps` is the SDK's own `QuotaApps`, but the spec types the 429
- * `quota-builds` in prose only, so that refusal reaches this package as a
- * `TooManyRequests` and its body is read here. The numbers of both refusals
- * come from the body.
+ * The 403 `quota-apps` and the 429 `quota-builds` are the SDK's own
+ * `QuotaApps` and `QuotaBuilds`; the numbers of both come from the error's
+ * body.
  */
 const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
@@ -153,6 +152,19 @@ export const waitUntilApplied = Effect.fn(function* (input: {
 });
 
 /**
+ * The 429s of a build submit that are retried a few times: a rate limit, the
+ * team's hourly limit and queue, the platform queue, and a 429 the spec does
+ * not type. `QuotaBuilds` is not one of them: it fails at once with its numbers.
+ */
+const RETRIED_429 = new Set<string>([
+  "KeyRateLimited",
+  "TeamHourlyLimit",
+  "TeamQueueFull",
+  "QueueFull",
+  "TooManyRequests",
+]);
+
+/**
  * Start a build. The request is not retried on a transport error or a 5xx,
  * because the Cloud has no idempotency key for `POST /v1/apps/{project}/builds`
  * and a second request that follows a first that landed queues a second build
@@ -164,28 +176,26 @@ const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) 
   const createBuild = yield* Sproutboat.createBuild;
   return yield* createBuild(request).pipe(
     Effect.retry({
-      while: (e) => e._tag === "TooManyRequests" && quotaOf(e.body) === undefined,
+      while: (e) => RETRIED_429.has(e._tag),
       schedule: Schedule.spaced("5 seconds"),
       times: 6,
     }),
     Effect.catchTags({
-      TooManyRequests: (e) => {
+      QuotaBuilds: (e) => {
         const quota = quotaOf(e.body);
-        return quota === undefined
-          ? Effect.fail(e)
-          : Effect.fail(
-              new BuildQuotaExceeded({
-                project: request.project,
-                limit: quota.limit,
-                used: quota.used,
-                retryAfterSeconds: quota.retryAfterSeconds,
-                message: `${quota.message ?? e.message}${
-                  quota.retryAfterSeconds === undefined
-                    ? ""
-                    : ` (the next build slot opens in ${quota.retryAfterSeconds} s)`
-                }`,
-              }),
-            );
+        return Effect.fail(
+          new BuildQuotaExceeded({
+            project: request.project,
+            limit: quota?.limit,
+            used: quota?.used,
+            retryAfterSeconds: quota?.retryAfterSeconds,
+            message: `${quota?.message ?? e.message}${
+              quota?.retryAfterSeconds === undefined
+                ? ""
+                : ` (the next build slot opens in ${quota.retryAfterSeconds} s)`
+            }`,
+          }),
+        );
       },
       QuotaApps: (e) => {
         const quota = quotaOf(e.body);
