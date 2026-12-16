@@ -18,8 +18,9 @@ import * as Effect from "effect/Effect";
  * | `SPROUTBOAT_APP_DOMAIN` | no | The domain the Cloud serves apps under. Defaults to `sproutboat.app`. |
  * | `SPROUTBOAT_TEST_RUN` | no | Suffix for app names. Set it to a per-run identifier (the CI job id, never a random value) to run two copies of the suite at once; without it the app names follow the test stage, so a rerun reuses and cleans the same apps. |
  *
- * The suite is about five builds: keep the team's build quota in mind
- * (`GET /v1/limits` reports `builds_24h`, a rolling 24-hour window).
+ * The suite is about 13 builds: keep the team's build quota in mind
+ * (`GET /v1/limits` reports `builds_24h`, a rolling 24-hour window). Run it one
+ * case at a time: `pnpm test:integration test/Sproutboat --concurrency 1 --sequential --retry 0`.
  */
 const apiKey =
   process.env.SPROUTBOAT_API_KEY ??

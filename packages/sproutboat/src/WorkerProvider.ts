@@ -9,11 +9,17 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
-import { DeleteTimeout, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
+import { DeleteTimeout, NotRecordedApp, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import { resolveName } from "./internal/AppName.ts";
 import { buildInputOf, compatibilityOf } from "./internal/Build.ts";
 import { buildBundle } from "./internal/Bundle.ts";
-import { deployBundle, type BundleMetadata, type Module } from "./internal/Deploy.ts";
+import {
+  deployBundle,
+  requiredSecretsOf,
+  type BundleMetadata,
+  type Module,
+} from "./internal/Deploy.ts";
+import { isRecorded } from "./internal/Recorded.ts";
 import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import { compatibilityDateOf, MIN_COMPATIBILITY_DATE, moduleType } from "./Metadata.ts";
 import { unsupportedProps, Worker } from "./Worker.ts";
@@ -80,20 +86,6 @@ export const LiveWorkerProvider = () =>
 
       const buildInput = (id: string, props: WorkerProps) =>
         buildInputOf({ id, props, stack: { name: stack.name, stage: stack.stage } });
-
-      /**
-       * Whether `app` is the one `output` records: the same team, and the same app id (an app deleted out of band and created
-       * again under the name is another app, and this stack never created it).
-       */
-      const isRecorded = (
-        output: Worker["Attributes"],
-        owner: { id: string },
-        app: { app_id?: string | undefined },
-      ) =>
-        output.teamId === owner.id &&
-        (app.app_id === undefined ||
-          output.workerId === output.workerName ||
-          output.workerId === app.app_id);
 
       /**
        * The team the key belongs to, and the pin `SPROUTBOAT_TEAM` places on it:
@@ -276,7 +268,7 @@ export const LiveWorkerProvider = () =>
                 project,
                 expected: output.teamId,
                 actual: owner.id,
-                message: `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}), which already has an app named "${project}" that this stack did not create. Refusing to deploy over it: use the key of team ${output.teamId}, give the Worker another \`name\`, or take the app over with \`--adopt\`.`,
+                message: `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}), which already has an app named "${project}" that this stack did not create. Refusing to deploy over it: use the key of team ${output.teamId}, give the Worker another \`name\`, or remove the Worker's row from this stack's state (\`alchemy state\`) before a fresh deploy that \`--adopt\` then governs.`,
               });
             }
             // The new team has no such app. A replacement cannot move the app (the old generation's delete would run with the
@@ -286,7 +278,31 @@ export const LiveWorkerProvider = () =>
               `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}). It now deploys to ${owner.slug}; the app on team ${output.teamId} is not deleted.`,
             );
           }
+          if (
+            output !== undefined &&
+            output.teamId === owner.id &&
+            existing !== undefined &&
+            !isRecorded(output, owner, existing)
+          ) {
+            // Same team, but the app of this name has another id: the recorded app was deleted and created again out of band.
+            // Building over it would overwrite code and secrets this stack never made. Refuse before any build.
+            return yield* new NotRecordedApp({
+              project,
+              expected: output.workerId,
+              actual: existing.app_id,
+              message: `Worker "${id}" recorded app "${project}" with id ${output.workerId}, but the app on team ${owner.id} (${owner.slug}) now has id ${existing.app_id ?? "unknown"}. It was deleted and created again outside this stack, which never created the new app. Refusing to deploy over it: give the Worker another \`name\`, destroy this Worker (its record is dropped and the app is left as it is), or remove the Worker's row from state (\`alchemy state\`) before deploying again.`,
+            });
+          }
           const host = hostOf(existing, project, owner.slug);
+          const requiredSecrets = requiredSecretsOf(existing);
+          if (
+            existing !== undefined &&
+            (requiredSecrets === null || requiredSecrets === undefined)
+          ) {
+            yield* Effect.logWarning(
+              `app "${project}" exists, but this API key cannot read its required_secrets list (it needs secret:list); this deploy sends an empty list and may clear it.`,
+            );
+          }
 
           const metadata = metadataOf({ props: news, bindings, project });
           const refused = [...unsupportedProps(news), ...metadata.unsupported];
@@ -347,6 +363,7 @@ export const LiveWorkerProvider = () =>
             modules,
             metadata: wireMetadata,
             client: CLIENT,
+            requiredSecrets: requiredSecrets ?? [],
           });
           let deployed = yield* deploy;
 

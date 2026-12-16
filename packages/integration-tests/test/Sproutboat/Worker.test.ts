@@ -216,15 +216,28 @@ live(
             // A deploy that changes something reaches the provider (an unchanged one is a noop and touches nothing).
             const switched = yield* stack.deploy(worker({ GREETING: "changed" })).pipe(Effect.exit);
             expect(switched._tag).toEqual("Failure");
-            expect(Cause.pretty((switched as Exit.Failure<unknown, unknown>).cause)).toMatch(
-              /WrongTeam|unowned|adopt/i,
+            const switchedMessage = Cause.pretty(
+              (switched as Exit.Failure<unknown, unknown>).cause,
             );
+            expect(switchedMessage).toContain("SproutboatWrongTeam");
+            expect(switchedMessage).not.toContain("take the app over with `--adopt`");
             expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
               generation,
             );
 
-            // The record says the app has another id: a destroy leaves the app that is there.
+            // The record says the app has another id: the same-team guard refuses the update before building, and a destroy
+            // leaves the app that is there.
             yield* tamper({ workerId: "app_that_was_deleted" });
+            const overwritten = yield* stack
+              .deploy(worker({ GREETING: "changed again" }))
+              .pipe(Effect.exit);
+            expect(overwritten._tag).toEqual("Failure");
+            expect(Cause.pretty((overwritten as Exit.Failure<unknown, unknown>).cause)).toContain(
+              "SproutboatNotRecordedApp",
+            );
+            expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
+              generation,
+            );
             yield* stack.destroy().pipe(Effect.exit);
             expect((yield* Api.getApp({ project: created.workerName })).app_id).toEqual(
               created.workerId,

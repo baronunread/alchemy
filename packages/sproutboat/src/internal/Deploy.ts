@@ -34,6 +34,12 @@ export interface DeployInput {
   readonly modules: readonly Module[];
   readonly metadata: BundleMetadata;
   readonly client: { readonly name: string; readonly version?: string };
+  /**
+   * The app's `required_secrets` list to state on the build. The Cloud clears
+   * the app's list when a build's spec omits it, so the provider passes the
+   * live app's observed list (empty for a new app).
+   */
+  readonly requiredSecrets?: readonly string[] | undefined;
   readonly buildTimeout?: Duration.Input;
   readonly applyTimeout?: Duration.Input;
 }
@@ -55,15 +61,20 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal,
  * or `undefined` for any other body.
  *
- * The 403 `quota-apps` and the 429 `quota-builds` are the SDK's own
- * `QuotaApps` and `QuotaBuilds`; the numbers of both come from the error's
- * body.
+ * The 403 `quota-apps`, the 429 `quota-builds` and the 429 `team-hourly-limit`
+ * are the SDK's own `QuotaApps`, `QuotaBuilds` and `TeamHourlyLimit`; the
+ * numbers of each come from the error's body.
  */
 const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
   const fields = body as Record<string, unknown>;
   const reason = fields.reason;
-  if (typeof reason !== "string" || !reason.startsWith("quota-")) return undefined;
+  if (
+    typeof reason !== "string" ||
+    !(reason.startsWith("quota-") || reason === "team-hourly-limit")
+  ) {
+    return undefined;
+  }
   const num = (value: unknown) => (typeof value === "number" ? value : undefined);
   return {
     reason,
@@ -73,6 +84,43 @@ const quotaOf = (body: unknown) => {
     message: typeof fields.error === "string" ? fields.error : undefined,
   };
 };
+
+/** The provider's `BuildQuotaExceeded` for an SDK quota error, with its body's numbers. */
+export const buildQuotaExceeded = (
+  project: string,
+  error: { readonly message: string; readonly body?: unknown },
+) => {
+  const quota = quotaOf(error.body);
+  return new BuildQuotaExceeded({
+    project,
+    limit: quota?.limit,
+    used: quota?.used,
+    retryAfterSeconds: quota?.retryAfterSeconds,
+    message: `${quota?.message ?? error.message}${
+      quota?.retryAfterSeconds === undefined
+        ? ""
+        : ` (the next build slot opens in ${quota.retryAfterSeconds} s)`
+    }`,
+  });
+};
+
+/** The app's `required_secrets` list as `getApp` reports it, or null/undefined when unreadable. */
+export const requiredSecretsOf = (app: unknown): readonly string[] | null | undefined => {
+  if (typeof app !== "object" || app === null) return undefined;
+  const value = (app as { required_secrets?: unknown }).required_secrets;
+  if (value === null) return null;
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((name): name is string => typeof name === "string");
+};
+
+/** The `spec` a bundle build sends: the host route plus the app's required secrets list. */
+export const buildSpecOf = (input: {
+  readonly host: string;
+  readonly requiredSecrets?: readonly string[] | undefined;
+}) => ({
+  hosts_patch: { add: [input.host] },
+  required_secrets: [...(input.requiredSecrets ?? [])],
+});
 
 const sinceMs = (timestamp: string | null | undefined) => {
   const parsed = timestamp === undefined || timestamp === null ? Number.NaN : Date.parse(timestamp);
@@ -153,16 +201,16 @@ export const waitUntilApplied = Effect.fn(function* (input: {
 
 /**
  * The 429s of a build submit that are retried a few times: a rate limit, the
- * team's hourly limit and queue, the platform queue, and a 429 the spec does
- * not type. `QuotaBuilds` is not one of them: it fails at once with its numbers.
+ * team's queue, the platform queue, and a 429 the spec does not type. The two
+ * build quotas, `QuotaBuilds` (24-hour) and `TeamHourlyLimit` (hourly), are not
+ * retried: they fail at once with their numbers, since retrying cannot clear
+ * them.
  */
-const RETRIED_429 = new Set<string>([
-  "KeyRateLimited",
-  "TeamHourlyLimit",
-  "TeamQueueFull",
-  "QueueFull",
-  "TooManyRequests",
-]);
+export const retriedBuildSubmit = (error: { readonly _tag: string }): boolean =>
+  error._tag === "KeyRateLimited" ||
+  error._tag === "TeamQueueFull" ||
+  error._tag === "QueueFull" ||
+  error._tag === "TooManyRequests";
 
 /**
  * Start a build. The request is not retried on a transport error or a 5xx,
@@ -176,27 +224,13 @@ const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) 
   const createBuild = yield* Sproutboat.createBuild;
   return yield* createBuild(request).pipe(
     Effect.retry({
-      while: (e) => RETRIED_429.has(e._tag),
+      while: retriedBuildSubmit,
       schedule: Schedule.spaced("5 seconds"),
       times: 6,
     }),
     Effect.catchTags({
-      QuotaBuilds: (e) => {
-        const quota = quotaOf(e.body);
-        return Effect.fail(
-          new BuildQuotaExceeded({
-            project: request.project,
-            limit: quota?.limit,
-            used: quota?.used,
-            retryAfterSeconds: quota?.retryAfterSeconds,
-            message: `${quota?.message ?? e.message}${
-              quota?.retryAfterSeconds === undefined
-                ? ""
-                : ` (the next build slot opens in ${quota.retryAfterSeconds} s)`
-            }`,
-          }),
-        );
-      },
+      QuotaBuilds: (e) => Effect.fail(buildQuotaExceeded(request.project, e)),
+      TeamHourlyLimit: (e) => Effect.fail(buildQuotaExceeded(request.project, e)),
       QuotaApps: (e) => {
         const quota = quotaOf(e.body);
         return Effect.fail(
@@ -245,6 +279,7 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
     }
   }
 
+  const spec = buildSpecOf(input);
   const started = yield* startBuild({
     project: input.project,
     kind: "bundle",
@@ -254,7 +289,7 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
       metadata: { ...input.metadata },
     },
     build: { v: 1, name: input.project, client: { ...input.client } },
-    spec: { hosts_patch: { add: [input.host] } },
+    spec,
   });
 
   const build = yield* getBuild({ id: started.id }).pipe(

@@ -57,7 +57,26 @@ export class WrongTeam extends Data.TaggedError("SproutboatWrongTeam")<{
   readonly actual: string;
 }> {}
 
-/** The team used its builds for the day (429 `quota-builds`). Retrying before `retryAfterSeconds` has passed fails the same way. */
+/**
+ * The app on this team with this name is not the one this stack recorded: it
+ * was deleted and created again out of band, so its app id differs from the
+ * recorded one. Refusing before building keeps its code, secrets and data
+ * untouched.
+ */
+export class NotRecordedApp extends Data.TaggedError("SproutboatNotRecordedApp")<{
+  readonly message: string;
+  readonly project: string;
+  /** The app id this stack recorded. */
+  readonly expected: string | undefined;
+  /** The app id the team has now. */
+  readonly actual: string | undefined;
+}> {}
+
+/**
+ * The team used its build quota: the rolling 24-hour `quota-builds` limit or
+ * the hourly `team-hourly-limit`. Retrying before `retryAfterSeconds` has
+ * passed fails the same way.
+ */
 export class BuildQuotaExceeded extends Data.TaggedError("SproutboatBuildQuotaExceeded")<{
   readonly project: string;
   readonly limit: number | undefined;

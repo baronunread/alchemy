@@ -29,10 +29,11 @@ Moving a Worker is a rename of `Cloudflare` to `Sproutboat`: `Sproutboat.Worker`
 
 What is not a rename:
 
-- Sproutboat keeps each app's KV namespace, D1 database, R2 bucket and queues private to the app, under the binding's name; sharing a store between apps is not supported yet. The resources create nothing themselves; bind one from one Worker.
+- Sproutboat keeps each app's KV namespace, D1 database, R2 bucket and queues private to the app, under the binding's name; sharing a store between apps is not supported yet. The resources create nothing themselves; bind one from one Worker. Deleting an app (`alchemy destroy`) does not delete its KV or D1 data: the stores are keyed by app name within the team, so a new app with the same name reads the earlier app's keys and rows while a different name starts empty. There is no API to delete the stored data yet.
 - A Worker consumes the queue it binds: `Sproutboat.Queues.consumeQueueMessages` in an Effect Worker, `consumes: { JOBS: { batchSize: 5 } }` in a Worker written without Effect. There is no `Consumer` resource.
 - D1 `migrations` are applied by `alchemy dev`. Sproutboat Cloud has no migration step yet, so a deploy of a Worker that binds a database with `migrations` is refused with a message.
 - What Sproutboat Cloud has no equivalent for is not a prop: assets, routes, custom domains, tail consumers, `limits`, `placement`, `observability`, `logpush`, `cache`, `prewarm`, `workersDev`, `access`, `tags`, named entrypoints (`entrypoints`, a service binding with an `entrypoint` or `props`) and the Cloudflare-only bindings. Passing one anyway, untyped or cast, is refused with a message that names it.
+- Wrangler's `secrets.required` (`required_secrets` on the Cloud) is not a prop yet. A deploy sends the live app's current list back unchanged when the API key can read it (`secret:list`), so a list set with the CLI or dashboard survives; a new app starts empty, and a key that cannot list secrets clears the list (a warning says so).
 - A `Cloudflare.Worker` in an existing stack's state is another resource type: with only `Sproutboat.providers()` in the layer, the plan stops with a `MissingProviderError` for the old row, and a resource that leaves the program is destroyed. `Worker.URL` is not provided yet.
 
 ## Credentials
@@ -59,4 +60,4 @@ Credentials are a team API key (Settings, API keys, **Deploy** preset) in `SPROU
 | `SPROUTBOAT_APP_DOMAIN` | no | The domain the Cloud serves apps under (default `sproutboat.app`). |
 | `SPROUTBOAT_TEST_RUN` | no | Suffix for app names; set it to a per-run identifier (a CI job id) to run two copies of the suite at once. |
 
-Without the first two the live tests skip. The suite's Worker cases create apps named `alchemy-live-*`, and every app a case creates — including the Durable Object fixture's engine-generated name — is deleted in a `finally` path; a full run is about five builds against the team's rolling 24-hour build quota.
+Without the first two the live tests skip. The suite's Worker cases create apps named `alchemy-live-*`, and every app a case creates — including the Durable Object fixture's engine-generated name — is deleted in a `finally` path; a full run is about 13 builds against the team's rolling 24-hour build quota. Run it one case at a time to stay inside the team's concurrency limit: `pnpm test:integration test/Sproutboat --concurrency 1 --sequential --retry 0`.
