@@ -13716,6 +13716,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 7.1.0-beta
+      yaml:
+        specifier: 'catalog:'
+        version: 2.9.1
 
   packages/sql:
     devDependencies:

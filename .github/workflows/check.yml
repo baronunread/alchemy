@@ -27,6 +27,9 @@ jobs:
       - name: Checkout distilled
         run: git submodule update --init --depth=1 --checkout -- submodules/distilled
 
+      - name: Checkout Sproutboat spec mirror
+        run: git -C submodules/distilled submodule update --init --depth=1 -- packages/sproutboat/specs/spec-mirror-sproutboat
+
       - name: Restore Astro build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -52,6 +55,13 @@ jobs:
 
       - name: Typecheck
         run: pnpm typecheck
+
+      # The Sproutboat SDK is generated from stock Distilled with no patch
+      # files: fail if patches exist, the spec needs one, the committed SDK
+      # differs from a clean regeneration, or the generated SDK breaks the
+      # R2 key, build stream or typed-refusal contracts.
+      - name: Check Sproutboat zero patches
+        run: pnpm --filter @alchemy.run/sproutboat run check:zero-patches
 
       # Must run after the type check: it reads distilled's emitted `lib/*.d.ts`,
       # and stale/missing declarations resolve to `any`.
