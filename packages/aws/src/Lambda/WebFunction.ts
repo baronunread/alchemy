@@ -4,7 +4,7 @@ import * as iam from "@distilled.cloud/aws/iam";
 import * as LambdaWeb from "@distilled.cloud/aws/lambda-web";
 import type { Region } from "@distilled.cloud/aws/Region";
 import { Unowned, Unresolved, UnresolvedIdentity } from "alchemy/AdoptPolicy";
-import { deepEqual, havePropsChanged, isResolved, stripEffects } from "alchemy/Diff";
+import { deepEqual, havePropsChanged, isResolved, stripExportEffects } from "alchemy/Diff";
 import * as Output from "alchemy/Output";
 import { createPhysicalName } from "alchemy/PhysicalName";
 import { Platform, type Main, type PlatformProps } from "alchemy/Platform";
@@ -13,7 +13,7 @@ import * as Provider from "alchemy/Provider";
 import type { ScopedPlanStatusSession } from "alchemy/Report";
 import { Resource, type ResourceBinding } from "alchemy/Resource";
 import { createHostRuntimeContext, type HostRuntimeContext } from "alchemy/Runtime/Process";
-import { envStrings, packEnvValueKeepRedacted } from "alchemy/RuntimeContext";
+import { envStrings } from "alchemy/RuntimeContext";
 import { Stack } from "alchemy/Stack";
 import {
   createInternalTags,
@@ -338,7 +338,7 @@ export interface WebFunction extends Resource<
      * and the log-group guard), as observed. Lets `alchemy drift` detect
      * out-of-band edits.
      */
-    executionRolePolicies?: Record<string, unknown>;
+    executionRolePolicies?: Record<string, PolicyDocument>;
   },
   {
     env?: Record<string, any>;
@@ -662,19 +662,10 @@ export const WebFunction: Platform<
     // platform never provides `ServerHost`, and such code fails to type
     // check and fails at plan instead of deploying a poller that silently
     // stops consuming.
+    // A secret stays Redacted, so the provider moves it to the function's
+    // secret parameter instead of its plain environment.
     const { run: _run, ...context } = createHostRuntimeContext(WebFunctionTypeId)(id);
-    return {
-      ...context,
-      // `packEnvValueKeepRedacted` keeps a secret's `Redacted` on the
-      // outside, so the provider moves it to the function's secret
-      // parameter instead of its plain environment.
-      set: (bindingId: string, output: Output.Output) =>
-        Effect.sync(() => {
-          const key = bindingId.replaceAll(/[^a-zA-Z0-9]/g, "_");
-          context.env[key] = output.pipe(Output.map(packEnvValueKeepRedacted));
-          return key;
-        }),
-    };
+    return context;
   },
 });
 
@@ -1131,7 +1122,9 @@ export const WebFunctionProvider = () =>
       }) {
         const readInlinePolicy = (PolicyName: string) =>
           iam.getRolePolicy({ RoleName: roleName, PolicyName }).pipe(
-            Effect.map((policy): unknown => JSON.parse(decodeURIComponent(policy.PolicyDocument))),
+            Effect.map(
+              (policy) => JSON.parse(decodeURIComponent(policy.PolicyDocument)) as PolicyDocument,
+            ),
             Effect.catchTag("NoSuchEntityException", () => Effect.undefined),
           );
         const readTags = LambdaWeb.listTags({ resource: functionArn }).pipe(
@@ -1228,12 +1221,7 @@ export const WebFunctionProvider = () =>
       return {
         stables: ["functionArn", "functionName", "roleName"],
         diff: Effect.fn(function* ({ id, olds, news: desired, output, oldBindings, newBindings }) {
-          // Effect-native runtime exports remain unevaluated during
-          // planning; the bundle hash below represents them.
-          const news =
-            typeof desired === "object" && desired !== null && "exports" in desired
-              ? ({ ...desired, exports: stripEffects(desired.exports) } as typeof desired)
-              : desired;
+          const news = stripExportEffects(desired);
           if (!isResolved(news)) return;
           yield* checkWebFunctionProps(id, news);
           // Creating, or adopted without prior props: reconcile converges.

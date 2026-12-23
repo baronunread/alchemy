@@ -322,8 +322,8 @@ const SECTIONS: Section[] = [
     pages: { directory: "aws/data" },
   },
   {
-    heading: "AWS — AI",
-    pages: { directory: "aws/ai" },
+    heading: "AWS — Bedrock",
+    pages: { directory: "aws/bedrock" },
   },
   {
     heading: "AWS — Messaging & events",
@@ -392,6 +392,10 @@ const SECTIONS: Section[] = [
   {
     heading: "GCP — Networking",
     pages: { directory: "gcp/networking" },
+  },
+  {
+    heading: "GCP — Google Workspace",
+    pages: { directory: "gcp/workspace" },
   },
   {
     heading: "Azure",
@@ -776,12 +780,14 @@ const SECTIONS: Section[] = [
         "ai/tutorial/part-4",
         "ai/tutorial/part-5",
         "ai/tutorial/part-6",
+        "ai/tutorial/part-7",
         "ai/processes",
         "ai/process-graphs",
         "ai/models",
         "ai/tools",
         "ai/delegation",
         "ai/coding-tools",
+        "ai/thread-state",
         "ai/mcp-servers",
         "ai/code-mode",
         "ai/harnesses",
@@ -789,7 +795,9 @@ const SECTIONS: Section[] = [
         "ai/opencode",
         "ai/sandboxes",
         "ai/hosting",
+        "ai/workspaces",
         "ai/cloudflare",
+        "ai/aws",
         "ai/rivet",
         "ai/effect-cluster",
         "ai/in-memory",
@@ -1049,6 +1057,14 @@ const SECTIONS: Section[] = [
         "axiom/guides/dashboards",
         "axiom/guides/annotations",
       ],
+    },
+  },
+  {
+    heading: "Discord",
+    intro:
+      "Discord guild channels, roles, webhooks, slash commands and AutoMod rules as Stack resources, bot bindings for runtimes, and verified interactions on Workers.",
+    pages: {
+      slugs: ["discord/index", "discord/what-is-discord", "discord/setup"],
     },
   },
   {

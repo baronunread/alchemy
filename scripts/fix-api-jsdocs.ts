@@ -41,6 +41,7 @@ const packages = [
   "sproutboat",
   "fly",
   "github",
+  "discord",
   "stripe",
   "polar",
   "cloudflare",
