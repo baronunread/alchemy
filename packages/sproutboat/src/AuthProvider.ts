@@ -4,9 +4,9 @@ import { getEnv, getEnvRedacted } from "alchemy/Auth/Env";
 import {
   makeStoredAuthProvider,
   storedSecret,
-  storedValueText,
   type StoredAuthConfig,
 } from "alchemy/Auth/StoredAuthProvider";
+import { reveal } from "alchemy/Util/Redaction";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
@@ -94,7 +94,7 @@ const sproutboatAuth = makeStoredAuthProvider<SproutboatResolvedCredentials>({
   toResolved: (values) => ({
     type: "apiKey",
     apiKey: storedSecret(values.apiKey) ?? Redacted.make(""),
-    baseUrl: trimSlash(storedValueText(values.baseUrl) ?? DEFAULT_BASE_URL),
+    baseUrl: trimSlash(reveal(values.baseUrl) ?? DEFAULT_BASE_URL),
     source: { type: "stored" },
   }),
   readEnvironment,

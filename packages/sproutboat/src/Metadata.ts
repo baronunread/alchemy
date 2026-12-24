@@ -1,3 +1,4 @@
+import { reveal } from "alchemy/Util/Redaction";
 import * as Redacted from "effect/Redacted";
 import type { WorkerBinding } from "./WorkerBinding.ts";
 
@@ -30,10 +31,7 @@ const toSnakeKeys = (binding: Record<string, unknown>): WireBinding =>
   Object.fromEntries(
     Object.entries(binding)
       .filter(([, value]) => value !== undefined)
-      .map(([key, value]) => [
-        snake(key),
-        Redacted.isRedacted(value) ? Redacted.value(value) : value,
-      ]),
+      .map(([key, value]) => [snake(key), reveal(value)]),
   ) as WireBinding;
 
 /** Whether a `Redacted` is nested anywhere in `value`. */

@@ -4,10 +4,10 @@ import { isResolved, stripEffects } from "alchemy/Diff";
 import * as Provider from "alchemy/Provider";
 import type { ResourceBinding } from "alchemy/Resource";
 import { Stack } from "alchemy/Stack";
+import { reveal } from "alchemy/Util/Redaction";
 import { sha256Object } from "alchemy/Util/sha256";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
-import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import { DeleteTimeout, NotRecordedApp, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import { resolveName } from "./internal/AppName.ts";
@@ -35,9 +35,6 @@ const CLIENT = { name: "alchemy" } as const;
 
 const emptyHash = { bundle: undefined };
 
-const unwrap = (value: unknown): unknown =>
-  Redacted.isRedacted(value) ? Redacted.value(value) : value;
-
 const refusal = (id: string, refused: readonly string[]) =>
   Effect.fail(
     new UnsupportedWorkerConfig({
@@ -47,7 +44,7 @@ const refusal = (id: string, refused: readonly string[]) =>
 
 /** The hash of what is uploaded beside the code, secret values included: a change to any of it is an update. */
 const metadataHashOf = (metadata: unknown) =>
-  sha256Object(JSON.parse(JSON.stringify(metadata, (_key, value) => unwrap(value))));
+  sha256Object(JSON.parse(JSON.stringify(metadata, (_key, value) => reveal(value))));
 
 /**
  * The Sproutboat provider for `Sproutboat.Worker`.
