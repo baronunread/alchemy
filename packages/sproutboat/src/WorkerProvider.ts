@@ -9,7 +9,7 @@ import { sha256Object } from "alchemy/Util/sha256";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
-import { DeleteTimeout, NotRecordedApp, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
+import { DeleteTimeout, UnsupportedWorkerConfig, WrongTeam } from "./Errors.ts";
 import { resolveName } from "./internal/AppName.ts";
 import { buildInputOf, compatibilityOf } from "./internal/Build.ts";
 import { buildBundle } from "./internal/Bundle.ts";
@@ -19,7 +19,6 @@ import {
   type BundleMetadata,
   type Module,
 } from "./internal/Deploy.ts";
-import { isRecorded } from "./internal/Recorded.ts";
 import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import { compatibilityDateOf, MIN_COMPATIBILITY_DATE, moduleType } from "./Metadata.ts";
 import { unsupportedProps, Worker } from "./Worker.ts";
@@ -171,9 +170,10 @@ export const LiveWorkerProvider = () =>
           if (app === undefined) return undefined;
           const crons = app.spec?.crons ?? [];
           const owner = yield* team(project);
-          // The recorded app is the one this stack created. An app of that name on another team (the key was swapped), or one
-          // created again after the recorded one was deleted, is not: it is reported as unowned, so only `--adopt` takes it.
-          if (output !== undefined && isRecorded(output, owner, app)) {
+          // Sproutboat Cloud identifies an app by its team and name (its id is derived from both), so the recorded app is
+          // the app of this name on the recorded team. An app of that name on another team (the key was swapped) is not:
+          // it is reported as unowned, so only `--adopt` takes it.
+          if (output !== undefined && output.teamId === owner.id) {
             // Observation over assumption: a Worker's crons can change without
             // this stack (a CLI deploy). Secrets are narrowed to the names the
             // stack itself set: `drift --repair` reconciles from these
@@ -265,7 +265,7 @@ export const LiveWorkerProvider = () =>
                 project,
                 expected: output.teamId,
                 actual: owner.id,
-                message: `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}), which already has an app named "${project}" that this stack did not create. Refusing to deploy over it: use the key of team ${output.teamId}, give the Worker another \`name\`, or remove the Worker's row from this stack's state (\`alchemy state\`) before a fresh deploy that \`--adopt\` then governs.`,
+                message: `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}), which already has an app named "${project}". Sproutboat Cloud identifies an app by its team and name, so that app is not the one this stack deployed. Refusing to deploy over it: use the key of team ${output.teamId}, give the Worker another \`name\`, or remove the Worker's row from this stack's state (\`alchemy state\`) before a fresh deploy that \`--adopt\` then governs.`,
               });
             }
             // The new team has no such app. A replacement cannot move the app (the old generation's delete would run with the
@@ -274,21 +274,6 @@ export const LiveWorkerProvider = () =>
             yield* Effect.logWarning(
               `Worker "${id}" was deployed to team ${output.teamId}, and this key belongs to team ${owner.id} (${owner.slug}). It now deploys to ${owner.slug}; the app on team ${output.teamId} is not deleted.`,
             );
-          }
-          if (
-            output !== undefined &&
-            output.teamId === owner.id &&
-            existing !== undefined &&
-            !isRecorded(output, owner, existing)
-          ) {
-            // Same team, but the app of this name has another id: the recorded app was deleted and created again out of band.
-            // Building over it would overwrite code and secrets this stack never made. Refuse before any build.
-            return yield* new NotRecordedApp({
-              project,
-              expected: output.workerId,
-              actual: existing.app_id,
-              message: `Worker "${id}" recorded app "${project}" with id ${output.workerId}, but the app on team ${owner.id} (${owner.slug}) now has id ${existing.app_id ?? "unknown"}. It was deleted and created again outside this stack, which never created the new app. Refusing to deploy over it: give the Worker another \`name\`, destroy this Worker (its record is dropped and the app is left as it is), or remove the Worker's row from state (\`alchemy state\`) before deploying again.`,
-            });
           }
           const host = hostOf(existing, project, owner.slug);
           const requiredSecrets = requiredSecretsOf(existing);
@@ -349,6 +334,14 @@ export const LiveWorkerProvider = () =>
 
           const secretNames = secretNamesOf(metadata.bindings);
           const removed = (output?.secretNames ?? []).filter((name) => !secretNames.includes(name));
+          // The app's `required_secrets` list is kept, except a secret this deploy removes: the Cloud refuses to delete a
+          // secret the live version lists (409 `secret-required`), so it leaves the list with the build that drops it.
+          const unrequired = (requiredSecrets ?? []).filter((name) => removed.includes(name));
+          if (unrequired.length > 0) {
+            yield* Effect.logWarning(
+              `app "${project}" lists ${unrequired.join(", ")} in required_secrets; this deploy removes ${unrequired.length === 1 ? "that secret" : "those secrets"}, so ${unrequired.length === 1 ? "it leaves" : "they leave"} the list too.`,
+            );
+          }
 
           // Ensure + sync: one build creates the app or updates it in place.
           yield* session.note(`Deploying ${project} (${modules.length} modules)`, {
@@ -360,7 +353,7 @@ export const LiveWorkerProvider = () =>
             modules,
             metadata: wireMetadata,
             client: CLIENT,
-            requiredSecrets: requiredSecrets ?? [],
+            requiredSecrets: (requiredSecrets ?? []).filter((name) => !removed.includes(name)),
           });
           let deployed = yield* deploy;
 
@@ -413,19 +406,13 @@ export const LiveWorkerProvider = () =>
               project: output.workerName,
               expected: output.teamId,
               actual: owner.id,
-              message: `Worker "${output.workerName}" was deployed to team ${output.teamId}, but the API key belongs to team ${owner.id} (${owner.slug}). Refusing to delete the app of that name on '${owner.slug}'; run the destroy with the key of the team that deployed it.`,
+              message: `Worker "${output.workerName}" was deployed to team ${output.teamId}, but the API key belongs to team ${owner.id} (${owner.slug}). Sproutboat Cloud identifies an app by its team and name, so the app of that name on '${owner.slug}' is not the one this stack deployed and is not deleted; run the destroy with the key of the team that deployed it.`,
             });
           }
-          // Only the app this stack created. One deleted out of band and created again under the name (with another key, or by
-          // hand) is someone else's.
+          // Within the team, the app is the one of this name: the Cloud gives an app deleted and created again under the
+          // name the same id, so nothing tells the two apart.
           const found = yield* observe(output.workerName);
           if (found === undefined) return;
-          if (!isRecorded(output, owner, found)) {
-            yield* Effect.logWarning(
-              `app "${output.workerName}" is not the app this stack created (its id is ${found.app_id}, the stack recorded ${output.workerId}); it is left alone and the stack's record is dropped.`,
-            );
-            return;
-          }
           yield* deleteApp({ project: output.workerName }).pipe(
             Effect.catchTag("NotFound", () => Effect.void),
           );

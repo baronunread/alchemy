@@ -44,9 +44,10 @@ export class DeleteTimeout extends Data.TaggedError("SproutboatDeleteTimeout")<{
 
 /**
  * The key belongs to another team than the one this stack deployed with (or
- * than `SPROUTBOAT_TEAM` names). Next to nothing is touched: the app in the
- * other team, and the app in this team that this stack never created, are both
- * left as they are.
+ * than `SPROUTBOAT_TEAM` names). Sproutboat Cloud identifies an app by its
+ * team and name, so an app of the same name on the key's team is another app.
+ * Nothing is touched: the app on the stack's team and the app of that name on
+ * the key's team are both left as they are.
  */
 export class WrongTeam extends Data.TaggedError("SproutboatWrongTeam")<{
   readonly message: string;
@@ -58,26 +59,24 @@ export class WrongTeam extends Data.TaggedError("SproutboatWrongTeam")<{
 }> {}
 
 /**
- * The app on this team with this name is not the one this stack recorded: it
- * was deleted and created again out of band, so its app id differs from the
- * recorded one. Refusing before building keeps its code, secrets and data
- * untouched.
- */
-export class NotRecordedApp extends Data.TaggedError("SproutboatNotRecordedApp")<{
-  readonly message: string;
-  readonly project: string;
-  /** The app id this stack recorded. */
-  readonly expected: string | undefined;
-  /** The app id the team has now. */
-  readonly actual: string | undefined;
-}> {}
-
-/**
  * The team used its build quota: the rolling 24-hour `quota-builds` limit or
  * the hourly `team-hourly-limit`. Retrying before `retryAfterSeconds` has
  * passed fails the same way.
  */
 export class BuildQuotaExceeded extends Data.TaggedError("SproutboatBuildQuotaExceeded")<{
+  readonly project: string;
+  readonly limit: number | undefined;
+  readonly used: number | undefined;
+  readonly retryAfterSeconds: number | undefined;
+  readonly message: string;
+}> {}
+
+/**
+ * The team used its rolling 24-hour upload budget for new module bytes (429
+ * `quota-upload`). Retrying before `retryAfterSeconds` has passed fails the
+ * same way.
+ */
+export class UploadQuotaExceeded extends Data.TaggedError("SproutboatUploadQuotaExceeded")<{
   readonly project: string;
   readonly limit: number | undefined;
   readonly used: number | undefined;

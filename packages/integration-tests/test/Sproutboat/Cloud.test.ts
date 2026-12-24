@@ -73,9 +73,8 @@ live(
   { timeout: 360_000, tags, retry: 0 },
 );
 
-// One build: the same Worker's queue consumer. FAILS on the Cloud as of 2026-12-13 (see LEFT-BEFORE-UPSTREAM.md): the host
-// delivers each batch and the app logs `Uncaught (in queue) TypeError`, while a Worker written without Effect receives the same
-// batch. The failure message carries what the Cloud knows (exceptions, the last log lines, the app's queue record).
+// One build: the same Worker's queue consumer. Last passed on the Cloud on 2026-12-14. A failure message carries what the
+// Cloud knows (exceptions, the last log lines, the app's queue record).
 live(
   "an Effect consumer receives the batches of a queue it produces to on the Cloud",
   (stack) =>

@@ -49,7 +49,7 @@ const containsRedacted = (value: unknown, depth = 0): boolean =>
  */
 const secretText = (value: unknown): string | undefined => {
   if (Redacted.isRedacted(value)) {
-    const inner = Redacted.value(value);
+    const inner = reveal(value);
     return typeof inner === "string" ? inner : undefined;
   }
   if (

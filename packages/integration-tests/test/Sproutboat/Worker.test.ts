@@ -8,7 +8,7 @@ import * as Effect from "effect/Effect";
 import type * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as path from "pathe";
-import { appUrl, fromEnv, liveApp } from "./Env.ts";
+import { appUrl, fromEnv, hourlyLimitTeam, liveApp } from "./Env.ts";
 import { fetchUntil } from "./Http.ts";
 
 const { test } = Test.make({ providers: Sproutboat.providers() });
@@ -22,6 +22,33 @@ const live = test.provider.skipIf(!fromEnv);
 
 const generationOf = (project: string) =>
   Api.getApp({ project }).pipe(Effect.map((app) => app.record_generation));
+
+const requiredSecretsOf = (project: string) =>
+  Api.getApp({ project }).pipe(Effect.map((app) => app.required_secrets));
+
+// Sets the app's `required_secrets` (Wrangler's `secrets.required`) out of band, the way `sproutboat` or another tool
+// would: a PUT of the app's own spec, module and routes with the list added. It runs no build.
+const requireSecrets = (project: string, names: string[]) =>
+  Effect.gen(function* () {
+    const { spec } = yield* Api.getApp({ project });
+    const sha256 = spec?.module?.sha256;
+    expect(sha256).toBeDefined();
+    yield* Api.putApp({
+      project,
+      active: spec?.active,
+      hosts: spec?.hosts,
+      bindings: spec?.bindings,
+      services: spec?.services,
+      crons: spec?.crons,
+      queue_consumers: spec?.queue_consumers,
+      limits: spec?.limits,
+      egress_policy_ref: spec?.egress_policy_ref,
+      assets_manifest_ref: spec?.assets_manifest_ref,
+      module: { sha256: sha256! },
+      required_secrets: names,
+    });
+    expect(yield* requiredSecretsOf(project)).toEqual(names);
+  });
 
 // A build takes 20 to 40 s, so each live case holds at most three of them.
 live(
@@ -86,10 +113,13 @@ live(
           );
           expect(renamed.resources.Echo?.action).toEqual("replace");
 
-          // A var and the secret change, the code does not.
+          // A var and the secret change, the code does not. The app's `required_secrets` list, set out of band, is
+          // kept: a build spec without it would clear it.
+          yield* requireSecrets(created.workerName, ["TOKEN"]);
           yield* deploy({ greeting: "hello again", token: "another-secret" });
           const updated = yield* fetchUntil(created.url!, (text) => text.includes("hello again"));
           expect(JSON.parse(updated)).toMatchObject({ greeting: "hello again", tokenLength: 14 });
+          expect(yield* requiredSecretsOf(created.workerName)).toEqual(["TOKEN"]);
         }),
       );
     }),
@@ -126,6 +156,9 @@ live(
 
           const created = yield* stack.deploy(worker({ token: "s3cret-value" }));
           yield* fetchUntil(created.url!, (text) => text.includes('"tokenLength":12'));
+          // The app lists TOKEN in `required_secrets`, so the Cloud refuses to delete it while the live version
+          // lists it (409 `secret-required`).
+          yield* requireSecrets(created.workerName, ["TOKEN"]);
 
           // A deploy that drops the secret and is refused by the Cloud leaves the secret where it was.
           const failed = yield* stack.deploy(worker({ refusedFlag: true })).pipe(Effect.exit);
@@ -136,10 +169,12 @@ live(
           yield* fetchUntil(created.url!, (text) => text.includes('"tokenLength":12'));
 
           // A secret that leaves `env` leaves the app, after the build that drops it succeeded. The Cloud
-          // snapshots secrets when a build is activated, so the same bundle is activated again.
+          // snapshots secrets when a build is activated, so the same bundle is activated again. The secret leaves
+          // `required_secrets` with the build that drops it, or the delete would be refused.
           yield* stack.deploy(worker({}));
           const remaining = yield* Api.listSecrets({ project: created.workerName });
           expect(remaining.secrets).not.toContain("TOKEN");
+          expect(yield* requiredSecretsOf(created.workerName)).toEqual([]);
           const withoutToken = yield* fetchUntil(created.url!, (text) =>
             text.includes('"tokenLength":null'),
           );
@@ -164,7 +199,7 @@ live(
 );
 
 live(
-  "a key of another team never takes an app over, and a destroy never deletes an app that is not the recorded one",
+  "a key of another team never deploys over or destroys an app of the same name",
   (stack) =>
     Effect.gen(function* () {
       const app = liveApp(stack, "owned");
@@ -225,20 +260,12 @@ live(
               generation,
             );
 
-            // The record says the app has another id: the same-team guard refuses the update before building, and a destroy
-            // leaves the app that is there.
-            yield* tamper({ workerId: "app_that_was_deleted" });
-            const overwritten = yield* stack
-              .deploy(worker({ GREETING: "changed again" }))
-              .pipe(Effect.exit);
-            expect(overwritten._tag).toEqual("Failure");
-            expect(Cause.pretty((overwritten as Exit.Failure<unknown, unknown>).cause)).toContain(
-              "SproutboatNotRecordedApp",
+            // A destroy with that record leaves the app of this team alone.
+            const destroyed = yield* stack.destroy().pipe(Effect.exit);
+            expect(destroyed._tag).toEqual("Failure");
+            expect(Cause.pretty((destroyed as Exit.Failure<unknown, unknown>).cause)).toContain(
+              "SproutboatWrongTeam",
             );
-            expect((yield* Api.getApp({ project: created.workerName })).record_generation).toEqual(
-              generation,
-            );
-            yield* stack.destroy().pipe(Effect.exit);
             expect((yield* Api.getApp({ project: created.workerName })).app_id).toEqual(
               created.workerId,
             );
@@ -306,4 +333,33 @@ live(
       expect((yield* Api.getApp({ project: app.name }).pipe(Effect.flip))._tag).toEqual("NotFound");
     }),
   { timeout: 240_000, tags, retry: 0 },
+);
+
+// Gated: it needs a team whose operator set the hourly build limit to 0 (see Env.ts). A build quota fails the deploy at
+// once with the provider's error and its numbers; the build submit is not retried, since retrying cannot clear it.
+test.provider.skipIf(!hourlyLimitTeam)(
+  "the hourly build limit fails the deploy at once with SproutboatBuildQuotaExceeded",
+  (stack) =>
+    Effect.gen(function* () {
+      const limits = yield* Api.getLimits({});
+      expect(limits.limits.builds_per_hour).toEqual(0);
+
+      const app = liveApp(stack, "echo-hourly");
+      yield* app.run(
+        Effect.gen(function* () {
+          yield* stack.destroy();
+          const started = yield* Effect.sync(() => Date.now());
+          const failed = yield* stack
+            .deploy(Sproutboat.Worker("EchoHourly", { main, name: app.name }))
+            .pipe(Effect.exit);
+          const elapsed = (yield* Effect.sync(() => Date.now())) - started;
+          expect(failed._tag).toEqual("Failure");
+          const message = Cause.pretty((failed as Exit.Failure<unknown, unknown>).cause);
+          expect(message).toContain("SproutboatBuildQuotaExceeded");
+          // Six retries 5 s apart would take 30 s.
+          expect(elapsed).toBeLessThan(25_000);
+        }),
+      );
+    }),
+  { timeout: 120_000, tags, retry: 0 },
 );

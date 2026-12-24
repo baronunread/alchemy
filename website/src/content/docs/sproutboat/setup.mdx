@@ -41,7 +41,7 @@ After you rotate the CI key, the new key can deploy to and update the existing a
 
 An app is named by the Worker's `name` prop, which is also the first label of its URL: `https://<name>.<team>.sproutboat.app`. Without `name`, Alchemy generates one from the stack, stage and logical id. A name is 3 to 51 lowercase letters, digits and dashes.
 
-An app has no ownership marker. The provider reports an app that exists in the team but not in this stack's state as unowned, so it is not taken over unless you deploy with `--adopt`.
+An app has no ownership marker: Sproutboat Cloud identifies an app by its team and name. An app deleted and created again under the same name in the same team gets the same id, so it is the same app to the provider: a stack whose state records that app deploys over it and destroys it. An app in the team that is not in this stack's state is reported as unowned, so a first deploy does not take it over unless you deploy with `--adopt`. An app of the same name on another team is never touched: a deploy or destroy with that team's key fails with `SproutboatWrongTeam`.
 
 ## Next steps
 

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import * as Sproutboat from "@distilled.cloud/sproutboat";
+import { Retry as SproutboatRetry } from "@distilled.cloud/sproutboat/Retry";
+import * as DeployRetry from "alchemy/DeployRetry";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
@@ -9,6 +11,7 @@ import {
   BuildFailed,
   BuildQuotaExceeded,
   DeployTimeout,
+  UploadQuotaExceeded,
 } from "../Errors.ts";
 import type { WireBinding } from "../Metadata.ts";
 
@@ -61,8 +64,9 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * The `{ reason, limit, used, retry_after_s }` of a Sproutboat quota refusal,
  * or `undefined` for any other body.
  *
- * The 403 `quota-apps`, the 429 `quota-builds` and the 429 `team-hourly-limit`
- * are the SDK's own `QuotaApps`, `QuotaBuilds` and `TeamHourlyLimit`; the
+ * The 403 `quota-apps`, the 429 `quota-builds`, the 429 `team-hourly-limit`
+ * and the 429 `quota-upload` are the SDK's own `QuotaApps`, `QuotaBuilds`,
+ * `TeamHourlyLimit` and `QuotaUpload`; the
  * numbers of each come from the error's body.
  */
 const quotaOf = (body: unknown) => {
@@ -86,7 +90,7 @@ const quotaOf = (body: unknown) => {
 };
 
 /** The provider's `BuildQuotaExceeded` for an SDK quota error, with its body's numbers. */
-export const buildQuotaExceeded = (
+const buildQuotaExceeded = (
   project: string,
   error: { readonly message: string; readonly body?: unknown },
 ) => {
@@ -104,6 +108,19 @@ export const buildQuotaExceeded = (
   });
 };
 
+/**
+ * The deploy retry policy without the upload budget: `quota-upload` is a
+ * rolling 24-hour limit, so waiting out a few retries cannot clear it.
+ */
+const uploadRetry: DeployRetry.Factory = (lastError) => {
+  const deploy = DeployRetry.policy(lastError);
+  return {
+    ...deploy,
+    while: (error) =>
+      !(error instanceof Sproutboat.QuotaUpload) && (deploy.while?.(error) ?? false),
+  };
+};
+
 /** The app's `required_secrets` list as `getApp` reports it, or null/undefined when unreadable. */
 export const requiredSecretsOf = (app: unknown): readonly string[] | null | undefined => {
   if (typeof app !== "object" || app === null) return undefined;
@@ -112,15 +129,6 @@ export const requiredSecretsOf = (app: unknown): readonly string[] | null | unde
   if (!Array.isArray(value)) return undefined;
   return value.filter((name): name is string => typeof name === "string");
 };
-
-/** The `spec` a bundle build sends: the host route plus the app's required secrets list. */
-export const buildSpecOf = (input: {
-  readonly host: string;
-  readonly requiredSecrets?: readonly string[] | undefined;
-}) => ({
-  hosts_patch: { add: [input.host] },
-  required_secrets: [...(input.requiredSecrets ?? [])],
-});
 
 const sinceMs = (timestamp: string | null | undefined) => {
   const parsed = timestamp === undefined || timestamp === null ? Number.NaN : Date.parse(timestamp);
@@ -200,19 +208,6 @@ export const waitUntilApplied = Effect.fn(function* (input: {
 });
 
 /**
- * The 429s of a build submit that are retried a few times: a rate limit, the
- * team's queue, the platform queue, and a 429 the spec does not type. The two
- * build quotas, `QuotaBuilds` (24-hour) and `TeamHourlyLimit` (hourly), are not
- * retried: they fail at once with their numbers, since retrying cannot clear
- * them.
- */
-export const retriedBuildSubmit = (error: { readonly _tag: string }): boolean =>
-  error._tag === "KeyRateLimited" ||
-  error._tag === "TeamQueueFull" ||
-  error._tag === "QueueFull" ||
-  error._tag === "TooManyRequests";
-
-/**
  * Start a build. The request is not retried on a transport error or a 5xx,
  * because the Cloud has no idempotency key for `POST /v1/apps/{project}/builds`
  * and a second request that follows a first that landed queues a second build
@@ -223,8 +218,14 @@ export const retriedBuildSubmit = (error: { readonly _tag: string }): boolean =>
 const startBuild = Effect.fn(function* (request: Sproutboat.CreateBuildRequest) {
   const createBuild = yield* Sproutboat.createBuild;
   return yield* createBuild(request).pipe(
+    // A rate limit, the team's queue, the platform queue, or a 429 the spec does not type is retried a few times. The
+    // two build quotas, `QuotaBuilds` (24 hours) and `TeamHourlyLimit` (one hour), are not: retrying cannot clear them.
     Effect.retry({
-      while: retriedBuildSubmit,
+      while: (e) =>
+        e._tag === "KeyRateLimited" ||
+        e._tag === "TeamQueueFull" ||
+        e._tag === "QueueFull" ||
+        e._tag === "TooManyRequests",
       schedule: Schedule.spaced("5 seconds"),
       times: 6,
     }),
@@ -275,11 +276,24 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
   });
   for (const module of modules) {
     if (missing.includes(module.sha256)) {
-      yield* putSource({ sha256: module.sha256, body: module.bytes });
+      yield* putSource({ sha256: module.sha256, body: module.bytes }).pipe(
+        Effect.catchTag("QuotaUpload", (e) => {
+          const quota = quotaOf(e.body);
+          return Effect.fail(
+            new UploadQuotaExceeded({
+              project: input.project,
+              limit: quota?.limit,
+              used: quota?.used,
+              retryAfterSeconds: quota?.retryAfterSeconds,
+              message: quota?.message ?? e.message,
+            }),
+          );
+        }),
+        Effect.provideService(SproutboatRetry, uploadRetry),
+      );
     }
   }
 
-  const spec = buildSpecOf(input);
   const started = yield* startBuild({
     project: input.project,
     kind: "bundle",
@@ -289,7 +303,11 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
       metadata: { ...input.metadata },
     },
     build: { v: 1, name: input.project, client: { ...input.client } },
-    spec,
+    // `required_secrets` is stated on every build: a spec without it clears the app's list.
+    spec: {
+      hosts_patch: { add: [input.host] },
+      required_secrets: [...(input.requiredSecrets ?? [])],
+    },
   });
 
   const build = yield* getBuild({ id: started.id }).pipe(
