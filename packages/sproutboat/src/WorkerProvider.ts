@@ -222,7 +222,7 @@ export const LiveWorkerProvider = () =>
           const nextName = news.name ?? project;
           if (nextName !== project) return { action: "replace" } as const;
           if (output === undefined) return undefined;
-          // What Sproutboat Cloud has no equivalent for fails the plan, before any other resource of the stack is applied.
+          // What the provider does not deploy fails the plan, before any other resource of the stack is applied.
           // (A first deploy has no `diff`: its props are refused when the Worker is declared, and its bindings in `reconcile`.)
           const unsupported = unsupportedProps(news);
           if (unsupported.length > 0) return yield* refusal(id, unsupported);

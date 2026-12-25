@@ -163,7 +163,7 @@ describe(
   "unsupportedProps of a Worker that is not typed",
   { tags: ["unit", "provider:sproutboat"] },
   () => {
-    it("names every Cloudflare setting Sproutboat Cloud has no equivalent for", () => {
+    it("names every Cloudflare setting the provider does not deploy", () => {
       const refused = unsupportedProps({
         main: "./worker.ts",
         assets: { directory: "./public" },
@@ -191,6 +191,8 @@ describe(
       ]) {
         expect(refused.some((message) => message.includes(`\`${name}\``))).toBe(true);
       }
+      // The Cloud has per-app limits; what the provider does not do is set them.
+      expect(refused.join(" ")).not.toContain("fixed per plan");
     });
 
     it("refuses a key that is not a prop of Sproutboat.Worker, without a list that needs upkeep", () => {

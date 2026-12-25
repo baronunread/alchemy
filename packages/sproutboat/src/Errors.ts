@@ -7,7 +7,7 @@ import * as Data from "effect/Data";
  */
 
 /**
- * A Worker setting Sproutboat Cloud has no equivalent for. The deploy refuses
+ * A Worker setting the provider does not deploy. The deploy refuses
  * instead of dropping the setting silently, so what runs is what the stack
  * says.
  */
@@ -74,7 +74,7 @@ export class BuildQuotaExceeded extends Data.TaggedError("SproutboatBuildQuotaEx
 /**
  * The team used its rolling 24-hour upload budget for new module bytes (429
  * `quota-upload`). Retrying before `retryAfterSeconds` has passed fails the
- * same way.
+ * same way. `limit` and `used` are in MiB.
  */
 export class UploadQuotaExceeded extends Data.TaggedError("SproutboatUploadQuotaExceeded")<{
   readonly project: string;

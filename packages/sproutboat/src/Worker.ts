@@ -342,8 +342,8 @@ const relativeMain = (main: string) =>
  *
  * The Worker is built with the bundler the Cloudflare provider uses and
  * uploaded as it is. `Sproutboat.providers()` deploys it to Sproutboat
- * Cloud, and `alchemy dev` runs it on Sproutboat's own engine. Sproutboat
- * has no equivalent for assets, routes, custom domains, tail consumers,
+ * Cloud, and `alchemy dev` runs it on Sproutboat's own engine. The
+ * provider does not deploy assets, routes, custom domains, tail consumers,
  * limits, placement, named entrypoints or `prewarm`; they are not props.
  *
  * ### Declaring a Worker
@@ -490,7 +490,7 @@ export const Worker: {
   transformProps: (id: string, props: WorkerProps | undefined) =>
     Effect.gen(function* () {
       if (globalThis.__ALCHEMY_RUNTIME__ || props === undefined) return props;
-      // What Sproutboat Cloud has no equivalent for is refused here, when the Worker is declared: a first deploy has no `diff`
+      // What the provider does not deploy is refused here, when the Worker is declared: a first deploy has no `diff`
       // to refuse it in, and nothing of the stack has been applied yet.
       const refused = unsupportedProps(props);
       if (refused.length > 0) {
@@ -533,7 +533,7 @@ const WORKER_PROP_KEYS: Record<keyof WorkerProps, true> = {
 };
 
 /**
- * Props of a Worker that Sproutboat Cloud has no equivalent for. The types of
+ * Props of a Worker that the provider does not deploy. The types of
  * {@link WorkerProps} do not offer them, so this covers a stack written
  * without types, a prop cast in, and what a Worker's program exports. They
  * are refused instead of being dropped silently, so a deploy never differs
@@ -560,7 +560,7 @@ export const unsupportedProps = (props: WorkerProps): string[] => {
     Array.isArray(loose.streamingTailConsumers) && loose.streamingTailConsumers.length > 0,
     "`streamingTailConsumers`",
   );
-  refuse(present("limits"), "`limits` (resource limits are fixed per plan on Sproutboat Cloud)");
+  refuse(present("limits"), "`limits` (this provider does not set an app's limits)");
   refuse(present("placement"), "`placement` (Sproutboat Cloud places an app itself)");
   refuse(present("observability"), "`observability`");
   refuse(loose.logpush !== undefined, "`logpush`");
