@@ -17,7 +17,7 @@ import type { Self as SelfService } from "alchemy/Self";
 import { HostedExport } from "alchemy/Workers/HostedExport";
 import type { WorkerBuildOptions } from "alchemy/Workers/Workerd/Bundle";
 import { Request } from "alchemy/Workers/Workerd/Request";
-import type { ConfigError } from "effect/Config";
+import type { Config, ConfigError } from "effect/Config";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -48,7 +48,8 @@ export const isWorker = <T>(value: T): value is T & Worker => isResourceOfType(v
 
 /**
  * What a Worker's `env` holds: strings and JSON values, `Redacted` values
- * (deployed as secrets), and, on a Worker written without Effect, the KV
+ * (deployed as secrets), `effect/Config` values (read when the stack is
+ * deployed), and, on a Worker written without Effect, the KV
  * namespaces, R2 buckets, D1 databases, queues, Durable Object classes and
  * Workers it binds.
  */
@@ -61,6 +62,7 @@ export type WorkerEnv = Record<
   | readonly unknown[]
   | { readonly [key: string]: unknown }
   | Redacted.Redacted<string>
+  | Config<unknown>
   | WorkerBindingDeclaration
 >;
 
