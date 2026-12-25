@@ -21,8 +21,8 @@ export interface Queue extends Resource<
  * A queue on Sproutboat Cloud: Workers send messages to it, and the Worker
  * that consumes it receives them in batches.
  *
- * A queue is a binding. Sproutboat keeps each app's queues private to the app,
- * under the binding's name, so the resource creates nothing on its own, and
+ * A queue is a binding. Sproutboat stores queues per app, under the binding's
+ * name, so the resource creates nothing on its own, and
  * the Worker that sends to a queue is the Worker that consumes it.
  * Consume it where you bind it, with `consumeQueueMessages` in an Effect
  * Worker or the `consumes` prop of a Worker written without Effect.

@@ -21,11 +21,11 @@ export interface Namespace extends Resource<
  * A KV namespace on Sproutboat Cloud: a key-value store a Worker reaches
  * through a binding.
  *
- * A namespace is a binding. Sproutboat keeps each app's data private to the
- * app, under the binding's name, and sharing a store between apps is not
- * supported yet. So the resource creates nothing on its own: the namespace
- * exists once a Worker that binds it is deployed, and a Worker never reads
- * another Worker's namespace. Bind a namespace from one Worker.
+ * A namespace is a binding. Sproutboat stores data per app, under the
+ * binding's name, and sharing a store between apps is not supported yet. So
+ * the resource creates nothing on its own: the namespace exists once a Worker
+ * that binds it is deployed, and two Workers that bind the same namespace get
+ * two separate namespaces. Bind a namespace from one Worker.
  *
  * Declare it as you would `Cloudflare.KV.Namespace`: the capability names
  * (`ReadWriteNamespace`, `ReadNamespace`, `WriteNamespace`) and the client

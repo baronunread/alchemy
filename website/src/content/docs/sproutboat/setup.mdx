@@ -22,7 +22,7 @@ providers: Sproutboat.providers(),
 
 Run `alchemy profile edit --add Sproutboat` and paste the key. It is saved under `~/.alchemy/credentials/<profile>/`.
 
-In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and environment credentials win over a profile even when one is selected. `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) is optional and points at another Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` (default `sproutboat.app`) names the domain that Cloud serves apps under, for an app that does not exist yet. `SPROUTBOAT_TEAM` pins the team every operation must find itself in; a key of another team is refused rather than used.
+In CI (`CI=true`), profiles are bypassed. Set `SPROUTBOAT_API_KEY`; `SPROUTBOAT_API_TOKEN` and `SPROUTBOAT_TOKEN` are read too, and environment credentials win over a profile even when one is selected. `SPROUTBOAT_BASE_URL` (or `SPROUTBOAT_API_URL`) is optional and points at another Sproutboat Cloud, and `SPROUTBOAT_APP_DOMAIN` (default `sproutboat.app`) names the domain that Cloud serves apps under, for an app that does not exist yet. `SPROUTBOAT_TEAM` pins the team every operation must find itself in; with a key of another team, the operation fails.
 
 Sproutboat Cloud refuses a bundle built for a compatibility date before `2026-11-18`. An older date is raised to `2026-11-18` with a warning that names the date the Worker asked for; set `compatibility.date` to `2026-11-18` or later to remove it.
 
@@ -41,7 +41,7 @@ After you rotate the CI key, the new key can deploy to and update the existing a
 
 An app is named by the Worker's `name` prop, which is also the first label of its URL: `https://<name>.<team>.sproutboat.app`. Without `name`, Alchemy generates one from the stack, stage and logical id. A name is 3 to 51 lowercase letters, digits and dashes.
 
-An app has no ownership marker: Sproutboat Cloud identifies an app by its team and name. An app deleted and created again under the same name in the same team gets the same id, so it is the same app to the provider: a stack whose state records that app deploys over it and destroys it. An app in the team that is not in this stack's state is reported as unowned, so a first deploy does not take it over unless you deploy with `--adopt`. An app of the same name on another team is never touched: a deploy or destroy with that team's key fails with `SproutboatWrongTeam`.
+An app has no ownership marker: Sproutboat Cloud identifies an app by its team and name. An app deleted and created again under the same name in the same team gets the same id, so it is the same app to the provider: a stack whose state records that app deploys over it and destroys it. An app in the team that is not in this stack's state is reported as unowned, so a first deploy does not take it over unless you deploy with `--adopt`. With another team's key, a deploy over or a destroy of an app this stack recorded fails with `SproutboatWrongTeam`.
 
 ## Next steps
 

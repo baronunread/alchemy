@@ -1,7 +1,7 @@
 /**
  * Resources that are a name and nothing else. Sproutboat creates a KV
  * namespace, a bucket, a database or a queue when a Worker that binds it is
- * deployed, and keeps its data private to that app. The resource gives the name
+ * deployed, and stores its data under that app. The resource gives the name
  * an owner in the stack, so it is stable across deploys.
  *
  * @internal
