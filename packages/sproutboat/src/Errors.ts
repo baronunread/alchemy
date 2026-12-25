@@ -46,8 +46,8 @@ export class DeleteTimeout extends Data.TaggedError("SproutboatDeleteTimeout")<{
  * The key belongs to another team than the one this stack deployed with (or
  * than `SPROUTBOAT_TEAM` names). Sproutboat Cloud identifies an app by its
  * team and name, so an app of the same name on the key's team is another app.
- * Nothing is touched: the app on the stack's team and the app of that name on
- * the key's team are both left as they are.
+ * The operation is refused and changes neither app: not the one on the stack's
+ * team, nor one of that name on the key's team.
  */
 export class WrongTeam extends Data.TaggedError("SproutboatWrongTeam")<{
   readonly message: string;

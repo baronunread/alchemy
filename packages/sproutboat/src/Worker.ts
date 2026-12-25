@@ -546,7 +546,7 @@ export const unsupportedProps = (props: WorkerProps): string[] => {
     if (condition) unsupported.push(message);
   };
   const present = (key: string) => loose[key] !== undefined && loose[key] !== null;
-  refuse(present("assets"), "`assets` (static assets are not supported yet)");
+  refuse(present("assets"), "`assets` (this provider does not deploy static assets)");
   refuse(
     Array.isArray(loose.routes) && loose.routes.length > 0,
     "`routes` (Cloudflare zone routes)",

@@ -180,7 +180,7 @@ live(
           );
           expect(JSON.parse(withoutToken).tokenLength).toBeNull();
 
-          // A setting Sproutboat Cloud has no equivalent for is refused on a
+          // A setting the provider does not deploy is refused on a
           // deployed Worker; it is not planned as "no changes" and dropped.
           const refused = yield* stack.deploy(worker({ observability: true })).pipe(Effect.exit);
           expect(refused._tag).toEqual("Failure");
@@ -199,7 +199,7 @@ live(
 );
 
 live(
-  "a key of another team never deploys over or destroys an app of the same name",
+  "a key of another team is refused when it deploys over or destroys an app of the same name",
   (stack) =>
     Effect.gen(function* () {
       const app = liveApp(stack, "owned");
