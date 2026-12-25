@@ -133,6 +133,23 @@ export const requiredSecretsOf = (app: unknown): readonly string[] | null | unde
   return value.filter((name): name is string => typeof name === "string");
 };
 
+/**
+ * Print what Sproutboat Cloud warned about when it accepted a build: today
+ * `reused-name-storage`, which says the build reattaches the storage a deleted
+ * app of the same team and name left behind. The Cloud's text is printed as it
+ * is, because it is written for the person deploying.
+ */
+const logCloudWarnings = (
+  project: string,
+  warnings: ReadonlyArray<{ readonly code: string; readonly message: string }> | undefined,
+) =>
+  Effect.forEach(
+    warnings ?? [],
+    (warning) =>
+      Effect.logWarning(`Sproutboat Cloud, app "${project}" (${warning.code}): ${warning.message}`),
+    { discard: true },
+  );
+
 const sinceMs = (timestamp: string | null | undefined) => {
   const parsed = timestamp === undefined || timestamp === null ? Number.NaN : Date.parse(timestamp);
   return Number.isNaN(parsed) ? undefined : parsed;
@@ -312,6 +329,9 @@ export const deployBundle = Effect.fn(function* (input: DeployInput) {
       required_secrets: [...(input.requiredSecrets ?? [])],
     },
   });
+
+  // Said now, before the wait for the build, so it is read while the deploy runs.
+  yield* logCloudWarnings(input.project, started.warnings);
 
   const build = yield* getBuild({ id: started.id }).pipe(
     Effect.repeat({
