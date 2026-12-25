@@ -67,9 +67,12 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * The 403 `quota-apps`, the 429 `quota-builds`, the 429 `team-hourly-limit`
  * and the 429 `quota-upload` are the SDK's own `QuotaApps`, `QuotaBuilds`,
  * `TeamHourlyLimit` and `QuotaUpload`; the
- * numbers of each come from the error's body.
+ * numbers of each come from the error's body. An upload refusal names what the
+ * team used `used_mb` (MiB, as its `limit` is); the others name it `used`.
+ *
+ * @internal
  */
-const quotaOf = (body: unknown) => {
+export const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
   const fields = body as Record<string, unknown>;
   const reason = fields.reason;
@@ -83,7 +86,7 @@ const quotaOf = (body: unknown) => {
   return {
     reason,
     limit: num(fields.limit),
-    used: num(fields.used),
+    used: num(fields.used) ?? num(fields.used_mb),
     retryAfterSeconds: num(fields.retry_after_s),
     message: typeof fields.error === "string" ? fields.error : undefined,
   };
