@@ -69,10 +69,8 @@ const TERMINAL_BUILD_STATES = ["ready", "failed", "canceled"];
  * `TeamHourlyLimit` and `QuotaUpload`; the
  * numbers of each come from the error's body. An upload refusal names what the
  * team used `used_mb` (MiB, as its `limit` is); the others name it `used`.
- *
- * @internal
  */
-export const quotaOf = (body: unknown) => {
+const quotaOf = (body: unknown) => {
   if (typeof body !== "object" || body === null) return undefined;
   const fields = body as Record<string, unknown>;
   const reason = fields.reason;
