@@ -79,8 +79,11 @@ export interface WorkerProps extends PlatformProps {
   /**
    * The app's name on Sproutboat Cloud: 3 to 51 lowercase letters, digits
    * and dashes, not starting or ending with a dash. The app is served at
-   * `https://<name>.<team>.sproutboat.app`, and its Durable Objects are
-   * stored under it, so a Worker given another name is another app.
+   * `https://<name>.<team>.sproutboat.app`, and its Durable Objects and its
+   * KV, D1, R2 and queue data are stored under it, so a Worker given another
+   * name is another app and starts empty. A destroy keeps that data: with a
+   * `name` set, a Worker deployed again under it reads the data again;
+   * without one the name is generated, and a new deploy starts empty.
    * @default a name from the stack, stage and logical id
    */
   name?: string;

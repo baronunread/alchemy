@@ -181,6 +181,8 @@ export class DurableObjectScope extends Context.Service<DurableObjectScope, Dura
  * seconds without an event, and the inner Effect runs again on the next.
  *
  * Dropping a class from a Worker does not delete its objects: the upload carries no deletion.
+ * Destroying the Worker does not either, and there is no API to delete them yet: they stay under
+ * the app's name, and a Worker with a fixed `name` that is deployed again finds them.
  *
  * A Worker hosts a class by yielding it, and calls an instance through the
  * namespace that returns.

@@ -28,6 +28,11 @@ export interface Bucket extends Resource<
  * deployed, and two Workers that bind the same bucket get two separate
  * buckets. Bind a bucket from one Worker.
  *
+ * A destroy deletes the app, not this data, and there is no API to delete it yet. It stays under
+ * the app's name and the binding's name and counts toward the team's storage limit. A Worker
+ * with a fixed `name` reads it again when deployed again; one with a generated name starts
+ * empty. Renaming the binding, or the Worker's `name`, starts empty too.
+ *
  * The capability names (`ReadWriteBucket`, `ReadBucket`, `WriteBucket`) and
  * the client are those of `Cloudflare.R2`.
  *

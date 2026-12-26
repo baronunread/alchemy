@@ -28,6 +28,11 @@ export interface Queue extends Resource<
  * Consume it where you bind it, with `consumeQueueMessages` in an Effect
  * Worker or the `consumes` prop of a Worker written without Effect.
  *
+ * A destroy deletes the app, not this data, and there is no API to delete it yet. It stays under
+ * the app's name and the binding's name and counts toward the team's storage limit. A Worker
+ * with a fixed `name` reads it again when deployed again; one with a generated name starts
+ * empty. Renaming the binding, or the Worker's `name`, starts empty too.
+ *
  * ### Creating a queue
  * **Example:** A queue of jobs
  * ```typescript

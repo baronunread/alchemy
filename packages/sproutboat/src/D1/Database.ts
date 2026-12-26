@@ -47,6 +47,11 @@ export interface Database extends Resource<
  * Worker that binds it is deployed, and two Workers that bind the same database
  * get two separate databases. Bind a database from one Worker.
  *
+ * A destroy deletes the app, not this data, and there is no API to delete it yet. It stays under
+ * the app's name and the binding's name and counts toward the team's storage limit. A Worker
+ * with a fixed `name` reads it again when deployed again; one with a generated name starts
+ * empty. Renaming the binding, or the Worker's `name`, starts empty too.
+ *
  * The capability (`QueryDatabase`) and its client are those of
  * `Cloudflare.D1`.
  *
