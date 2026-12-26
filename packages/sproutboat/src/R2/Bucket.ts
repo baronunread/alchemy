@@ -1,6 +1,7 @@
 import * as Provider from "alchemy/Provider";
 import { Resource } from "alchemy/Resource";
 import * as Effect from "effect/Effect";
+import { storeRemovedWarning } from "../internal/Leftover.ts";
 import { resolveName } from "../internal/Named.ts";
 import type { Providers } from "../Providers.ts";
 
@@ -67,5 +68,5 @@ export const BucketProvider = () =>
       resolveName({ id, given: undefined, current: output?.bucketName }).pipe(
         Effect.map((bucketName) => ({ bucketName })),
       ),
-    delete: () => Effect.void,
+    delete: ({ id }) => storeRemovedWarning("R2 Bucket", id),
   });

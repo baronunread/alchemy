@@ -19,6 +19,7 @@ import {
   type BundleMetadata,
   type Module,
 } from "./internal/Deploy.ts";
+import { leftoverStorageWarning, nameOriginOf } from "./internal/Leftover.ts";
 import { bundleMetadataOf, metadataOf, secretNamesOf } from "./internal/WorkerMetadata.ts";
 import { compatibilityDateOf, MIN_COMPATIBILITY_DATE, moduleType } from "./Metadata.ts";
 import { unsupportedProps, Worker } from "./Worker.ts";
@@ -395,7 +396,7 @@ export const LiveWorkerProvider = () =>
           });
         }),
 
-        delete: Effect.fn(function* ({ output }) {
+        delete: Effect.fn(function* ({ olds, output }) {
           // The app belongs to the team it was deployed with. A key of another
           // team (a swapped CI secret, a mix-up between profiles) would delete
           // that team's app of the same name, which this stack never created,
@@ -432,6 +433,14 @@ export const LiveWorkerProvider = () =>
               message: `app "${output.workerName}" still exists 30 seconds after its delete; a replacement or a redeploy of the same name would meet it`,
             });
           }
+          // The Cloud keeps the data of a deleted app, and no API deletes it. The delete of each store does nothing, so this is
+          // where a destroy says so: the app, its stores (from the spec as it was before the delete) and what a redeploy finds.
+          const leftover = leftoverStorageWarning({
+            project: output.workerName,
+            name: nameOriginOf(olds, output.workerName),
+            bindings: found.spec?.bindings,
+          });
+          if (leftover !== undefined) yield* Effect.logWarning(leftover);
         }),
       };
     }),
